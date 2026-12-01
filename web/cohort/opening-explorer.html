@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Round 1 opening explorer · Gaia Stats</title>
+<link rel="stylesheet" href="/cohort/opening-explorer.css">
+<script defer src="/cohort/tile-labels.js"></script>
+<script defer src="/cohort/opening-explorer-icons.js"></script>
+<script defer src="/cohort/opening-explorer.js"></script>
+</head>
+<body><main>
+<header><a id="back" href="/">← Gaia Stats</a><p class="kicker">Opening analysis</p>
+<h1>Round 1 explorer</h1><p>See which openings show up together. Area shows frequency; color and labels show average final net VP.</p></header>
+<form id="filters" class="panel" aria-label="Game filters">
+<label>Game mode <select name="ruleset"><option value="lost-fleet">Lost Fleet</option><option value="base">Base Game</option></select></label>
+<label>Players <select name="player_count"><option value="4">4</option><option value="3">3</option><option value="2">2</option><option value="">Any</option></select></label>
+<label>Faction <select name="faction"><option value="">All factions</option></select></label>
+<label>Minimum pregame Elo <input name="min_elo" inputmode="numeric" pattern="0*[1-9][0-9]*" placeholder="Any"></label>
+<label id="variant-label" hidden>2-player 4-QIC variant
+<select name="lf_2p_4qic_mode" disabled><option value="standard-only">Standard only</option><option value="include-both">Include both</option><option value="variant-only">Variant only</option></select>
+</label>
+<button type="submit">Apply filters</button>
+</form>
+<section class="panel setup" aria-labelledby="group-title"><div class="setup-heading"><h2 id="group-title">Nesting order</h2><p id="group-help">Check what to include. Drag the grip to reorder from outermost to innermost, or use the arrow buttons.</p></div><ol id="dimensions" aria-describedby="group-help"></ol><p id="coverage"></p></section>
+<section id="plot" class="panel plot" aria-label="Opening comparison" aria-busy="true">
+<div class="plot-head"><nav id="breadcrumbs" aria-label="Opening path"></nav><span id="legend"><i aria-hidden="true"></i><span>0 · 100 · 200 · 300 VP</span></span></div>
+<p id="status" role="status" aria-live="polite">Loading opening data…</p>
+<div id="canvas-host"><canvas id="mosaic" aria-label="Opening treemap. An equivalent drill-down table follows."></canvas><div id="tooltip" hidden></div></div>
+<div id="details" class="details" hidden>
+<p id="page-info"></p><table><thead><tr><th id="dimension-heading" scope="col">Opening</th><th scope="col">Observations</th><th scope="col">Avg. VP</th></tr></thead><tbody id="groups"></tbody></table>
+<div class="paging"><button id="previous" type="button">Previous</button><button id="next" type="button">Next</button></div>
+</div></section>
+<details class="panel notes"><summary>How to read this view</summary><p>Each observation is one player in a completed game. Each grouping compares exact end-of-Round-1 states, including any starting tech levels. Scores are observed final net VP, not estimates of how much the opening caused.</p><p>“Not recorded” is not the same as none. Coverage shows how many observations have evidence for each category. A large treemap may combine small groups into “More”; every individual group remains available in the table. Click or tap a tile to drill down one level. Smaller subdivisions become visible as you drill down.</p></details>
+</main></body></html>

@@ -1,0 +1,232 @@
+"""Browser integration and performance tests on deterministic replay signatures.
+
+Run with Playwright and Chromium:
+    CHROMIUM_EXECUTABLE=/path/to/chrome python tests/browser/test_opening_explorer.py -v
+No live API or data are used. The fixture streams 85k high-cardinality signatures.
+"""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+import os
+from pathlib import Path
+import statistics
+import subprocess
+from threading import Thread
+import time
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[2]
+WEB = ROOT / 'web' / 'cohort'
+URL_PATH = '/cohort/opening-explorer'
+DIMS = ['buildings', 'basic', 'advanced', 'tracks', 'ships', 'federations']
+
+
+class OpeningExplorerBrowser(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        fixture = ['node', str(ROOT / 'tests/client/opening-fixture.cjs')]
+        cls.rich = subprocess.check_output(fixture + ['85000'])
+        cls.base = subprocess.check_output(fixture + ['27000', 'base'])
+        cls.runner = sync_playwright().start()
+        cls.browser = cls.runner.chromium.launch(
+            executable_path=os.environ.get('CHROMIUM_EXECUTABLE', '/usr/bin/chromium'),
+            headless=True, args=['--no-sandbox'])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.runner.stop()
+
+    def setUp(self):
+        self.api_calls = []
+        fixture = self
+        valid = {'opening-explorer.html', 'opening-explorer.css', 'opening-explorer.js',
+                 'opening-explorer-worker.js', 'opening-explorer-icons.js', 'tile-labels.js'}
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                route = urlsplit(self.path)
+                query = parse_qs(route.query)
+                pathname = route.path
+                status = 200
+                if pathname == '/cohort/api/catalog':
+                    body = b'{"faction":["baltaks","terrans","itars"]}'
+                    content_type = 'application/json'
+                elif pathname == '/cohort/api/openings':
+                    fixture.api_calls.append(query)
+                    mode = query.get('ruleset', ['lost-fleet'])[0]
+                    if query.get('min_elo') == ['99']:
+                        status, body = 503, b'{"error":"Fixture replay service unavailable"}'
+                    elif query.get('min_elo') == ['88']:
+                        time.sleep(0.65)
+                        body = fixture.rich
+                    elif query.get('min_elo') == ['77']:
+                        result = json.loads(fixture.base)
+                        result.update(samples=0, rows=[], coverage={d: 0 for d in DIMS})
+                        body = json.dumps(result).encode()
+                    else:
+                        body = fixture.base if mode == 'base' else fixture.rich
+                    content_type = 'application/json'
+                else:
+                    name = 'opening-explorer.html' if pathname == URL_PATH else pathname.removeprefix('/cohort/')
+                    if name not in valid:
+                        self.send_error(404)
+                        return
+                    body = (WEB / name).read_bytes()
+                    if name == 'tile-labels.js':
+                        body = body.replace(b'__TILE_REGISTRY__', (WEB / 'tile-labels.json').read_bytes())
+                    content_type = mimetypes.guess_type(name)[0] or 'text/javascript'
+                self.send_response(status)
+                self.send_header('Content-Type', content_type)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.thread = Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f'http://127.0.0.1:{self.server.server_port}{URL_PATH}'
+        self.page = self.browser.new_page(viewport={'width': 1360, 'height': 940})
+        self.errors = []
+        self.page.on('pageerror', lambda error: self.errors.append(str(error)))
+
+    def tearDown(self):
+        self.page.close()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        self.assertEqual(self.errors, [])
+
+    def ready(self):
+        self.page.wait_for_function("document.querySelector('#plot').getAttribute('aria-busy')==='false'")
+
+    def open(self, query=''):
+        self.page.goto(self.url + query, wait_until='domcontentloaded')
+        self.ready()
+
+    def order(self):
+        return self.page.locator('.dimension').evaluate_all('nodes=>nodes.map(n=>n.dataset.key)')
+
+    def test_large_first_render_drag_all_levels_paging_and_perf(self):
+        started = time.perf_counter()
+        self.open('?ruleset=lost-fleet&player_count=any')
+        cold = 1000 * (time.perf_counter() - started)
+        self.assertIn('119,000 player-game observations', self.page.locator('#status').inner_text())
+        self.assertEqual(self.page.locator('#dimension-heading').inner_text(), 'Buildings')
+        self.assertNotIn('player_count', self.api_calls[-1])
+        self.assertGreater(self.page.locator('#mosaic').evaluate(
+            "c=>c.getContext('2d').getImageData(30,40,1,1).data[3]"), 0)
+        # Native pointer drag from a real grip, followed by a keyboard alternative.
+        start = self.page.locator('[data-key=tracks] .grip').bounding_box()
+        target = self.page.locator('[data-key=buildings]').bounding_box()
+        self.page.mouse.move(start['x']+10,start['y']+14)
+        self.page.mouse.down()
+        self.page.mouse.move(target['x']+20,target['y']+14,steps=12)
+        self.page.mouse.up()
+        self.ready()
+        self.assertEqual(self.order()[0], 'tracks')
+        self.assertEqual(self.page.locator('#dimension-heading').inner_text(), 'Research tracks')
+        self.assertIn('of 211', self.page.locator('#page-info').inner_text())
+        self.page.locator('#next').click(); self.ready()
+        self.assertIn('Groups 51–100', self.page.locator('#page-info').inner_text())
+        self.page.locator('#groups button').last.click(); self.ready()
+        self.assertTrue(self.page.locator('#breadcrumbs .current').inner_text())
+        for _ in range(5):
+            self.page.locator('#groups button').first.click(); self.ready()
+        self.assertTrue(self.page.locator('#details').is_hidden())
+        self.assertIn('average final VP', self.page.locator('#status').inner_text())
+        self.page.get_by_role('button', name='All openings').click(); self.ready()
+        d=self.page.locator('#mosaic').bounding_box()
+        self.page.mouse.move(d['x']+8,d['y']+8)
+        self.assertIn('observations', self.page.locator('#tooltip').inner_text())
+        self.page.mouse.click(d['x']+8,d['y']+8); self.ready()
+        self.assertEqual(self.page.locator('#breadcrumbs .current').count(),1)
+        # Dispatch rapid real toggles; observe time to applicable result and ensure no new API calls.
+        results=self.page.evaluate("""async () => {
+           const done=[];const section=document.querySelector('#plot');
+           for(let i=0;i<30;i++){
+             const start=performance.now();
+             document.querySelector('[data-key=advanced] input').click();
+             await new Promise(resolve=>{
+               if(section.getAttribute('aria-busy')==='false')return resolve();
+               const n=new MutationObserver(()=>{
+                 if(section.getAttribute('aria-busy')==='false'){n.disconnect();resolve();}
+               });n.observe(section,{attributes:true,attributeFilter:['aria-busy']});
+             });
+             await new Promise(requestAnimationFrame);
+             done.push(performance.now()-start);
+           }
+           return done;
+        }""")
+        p95=statistics.quantiles(results,n=20)[18]
+        print(f'\nChromium 85k signatures: first open {cold:.0f} ms, toggle-to-frame p95 {p95:.0f} ms')
+        self.assertLess(cold, 5000)
+        self.assertLess(p95, 250)
+        self.assertEqual(len(self.api_calls), 1)
+        self.page.reload(); self.ready()
+        self.assertEqual(self.order()[0], 'tracks')
+        screenshot=os.environ.get('EXPLORER_DESKTOP_SCREENSHOT')
+        if screenshot:
+            self.page.screenshot(path=screenshot,full_page=False)
+
+    def test_phone_touch_drag_moves_a_category(self):
+        context = self.browser.new_context(viewport={'width': 390, 'height': 844}, has_touch=True,
+                                           is_mobile=True, device_scale_factor=2)
+        page = context.new_page()
+        try:
+            page.goto(self.url + '?ruleset=base',wait_until='domcontentloaded')
+            page.wait_for_function("document.querySelector('#plot').getAttribute('aria-busy')==='false'")
+            grip = page.locator('[data-key=advanced] .grip')
+            grip.scroll_into_view_if_needed()
+            start, target = grip.bounding_box(), page.locator('[data-key=buildings]').bounding_box()
+            client = context.new_cdp_session(page)
+            x1,y1 = start['x']+8,start['y']+12
+            x2,y2 = target['x']+12,target['y']+12
+            client.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':x1,'y':y1}]})
+            for n in range(1,8):
+                client.send('Input.dispatchTouchEvent',{'type':'touchMove','touchPoints':[
+                    {'x':x1+(x2-x1)*n/7,'y':y1+(y2-y1)*n/7}]})
+            client.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]})
+            page.wait_for_function("document.querySelector('.dimension').dataset.key==='advanced'")
+        finally:
+            context.close()
+
+    def test_mobile_filters_unknown_error_retry_and_stale_response(self):
+        self.page.set_viewport_size({'width': 390, 'height': 844})
+        self.open('?ruleset=base&faction=baltaks&player_count=2')
+        self.assertIn('Ships: 0 /',self.page.locator('#coverage').inner_text())
+        self.assertEqual(self.api_calls[-1].get('faction'), ['baltaks'])
+        for key in ('buildings','basic','advanced','tracks'):
+            self.page.locator(f'[data-key={key}] input').uncheck();self.ready()
+        self.assertIn('Not recorded', self.page.locator('#groups button').first.inner_text())
+        self.page.get_by_role('button', name='Move Federations earlier').click(); self.ready()
+        self.assertEqual(self.page.locator('#dimension-heading').inner_text(), 'Federations')
+        screenshot=os.environ.get('EXPLORER_MOBILE_SCREENSHOT')
+        if screenshot:
+            self.page.screenshot(path=screenshot,full_page=False)
+        self.page.locator('[name=min_elo]').fill('88'); self.page.get_by_text('Apply filters').click()
+        self.page.locator('[name=min_elo]').fill('77'); self.page.get_by_text('Apply filters').click(); self.ready()
+        self.page.wait_for_timeout(750)
+        self.assertIn('No observations match', self.page.locator('#status').inner_text())
+        self.page.locator('[name=min_elo]').fill('99'); self.page.get_by_text('Apply filters').click(); self.ready()
+        self.assertIn('Fixture replay service unavailable', self.page.locator('#status').inner_text())
+        self.page.locator('[name=min_elo]').fill(''); self.page.get_by_text('Apply filters').click();self.ready()
+        self.assertIn('player-game observations',self.page.locator('#status').inner_text())
+        self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+        for key in ('ships','federations'):
+            self.page.locator(f'[data-key={key}] input').uncheck(); self.ready()
+        self.assertTrue(self.page.locator('#details').is_hidden())
+        self.assertIn('Enable a category',self.page.locator('#coverage').inner_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

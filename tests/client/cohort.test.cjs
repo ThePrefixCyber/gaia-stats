@@ -637,3 +637,39 @@ test('Round 1 replaces raw leaf captions and renders faction-colored pieces and 
     assert.equal(slice.querySelector('.opening-structure-icons'),null);
   }finally{h.close();}
 });
+
+test('Round 1 score caption is centered under icons only when it fits', async()=>{
+  const h=await harness();
+  try{
+    const chart=h.get('chart'),mock=h.w.document.createElementNS('http://www.w3.org/2000/svg','svg');
+    mock.innerHTML='<g class="treemaplayer"><g class="slice"><path class="surface"/></g></g>';
+    const slice=mock.querySelector('.slice');
+    slice.__data__={data:{data:{id:'leaf'}}};
+    let width=200,height=100;
+    slice.querySelector('.surface').getBBox=()=>({x:10,y:20,width,height});
+    chart.append(mock);
+    const leaf={id:'leaf',structures:{m:2,ac1:1},mean_score:157.24};
+    const render=()=>h.w.GaiaOpeningIcons.render(chart,[leaf],null);
+    const score=()=>slice.querySelector('.opening-structure-score');
+    render();
+    assert.equal(score().textContent,'157.2 VP');
+    assert.equal(score().getAttribute('text-anchor'),'middle');
+    assert.ok(Number(score().getAttribute('y'))>0);
+    height=40;
+    render();
+    assert.equal(score(),null);
+    assert.equal(slice.querySelectorAll('[data-building]').length,2);
+    height=100;
+    width=44;
+    render();
+    assert.equal(score(),null);
+    width=200;
+    leaf.mean_score=null;
+    render();
+    assert.equal(score(),null);
+    leaf.mean_score=0;
+    render();
+    assert.equal(score().textContent,'0.0 VP');
+    h.w.GaiaOpeningIcons.clear(chart);
+  }finally{h.close();}
+});

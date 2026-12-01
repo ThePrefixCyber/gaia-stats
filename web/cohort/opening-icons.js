@@ -79,9 +79,9 @@ function piece(key,count,faction,source){
 }
 // Choose rows and a scale against the actual SVG tile, not against its sample
 // count. A sliver too small to read stays hoverable; drilling down reveals it.
-function arrange(entries,width,height){
+function arrange(entries,width,height,score){
  const gap=4;
- let best=null;
+ let best=null,withScore=null;
  for(let columns=1;columns<=entries.length;columns++){
   const rows=[];
   for(let i=0;i<entries.length;i+=columns){
@@ -90,9 +90,16 @@ function arrange(entries,width,height){
   }
   const w=Math.max(...rows.map(row=>row.width)),h=30*rows.length+gap*(rows.length-1);
   const scale=Math.min(1.2,(width-4)/w,(height-4)/h);
+  // The outlined 14px caption stays readable at 85% scale or above.
+  // Leave room for digit widths, gaps, and the lower part of the outline.
+  const fullH=h+21, scoreWidth=10+score.length*9;
+  const scoreScale=Math.min(1.2,(width-4)/Math.max(w,scoreWidth),(height-4)/fullH);
   if(!best||best.scale<=scale)best={rows,h,scale};
+  if(score&&scoreScale>=.85&&(!withScore||withScore.scale<=scoreScale)){
+   withScore={rows,h,scale:scoreScale,score};
+  }
  }
- return best;
+ return withScore&&withScore.scale>=best.scale*.85?withScore:best;
 }
 const states=new WeakMap();
 function clear(chart){
@@ -109,9 +116,12 @@ function clear(chart){
 function render(chart,nodes,faction){
  clear(chart);
  const color=colors.get(factionKey(faction))||white;
- const leaves=new Map(nodes.filter(n=>n.structures).map(n=>[n.id,Object.keys(buildings)
-  .filter(key=>n.structures[key]>0).map(key=>({key,count:n.structures[key],
-   width:n.structures[key]>1?34+8*String(n.structures[key]).length:30}))]));
+ const leaves=new Map(nodes.filter(n=>n.structures).map(n=>[n.id,{
+  score:Number.isFinite(n.mean_score)?n.mean_score.toFixed(1)+' VP':'',
+  entries:Object.keys(buildings).filter(key=>n.structures[key]>0).map(key=>({
+   key,count:n.structures[key],width:n.structures[key]>1?34+8*String(n.structures[key]).length:30
+  }))
+ }]));
  const sources=new Map(Object.keys(buildings).map(key=>[key,tinted(key,color)]));
  const state={frame:0};
  function paint(){
@@ -120,8 +130,8 @@ function render(chart,nodes,faction){
   // actual surface bounds so icons also follow animated branch navigation.
   for(const slice of chart.querySelectorAll('.treemaplayer g.slice')){
    const id=slice.__data__?.data?.data?.id;
-   const entries=leaves.get(id);
-   if(!entries?.length)continue;
+   const leaf=leaves.get(id);
+   if(!leaf?.entries.length)continue;
    // A leaf can become Plotly's header after a click. Suppress its text
    // there too while retaining the readable label in hover and pathbar.
    const label=slice.querySelector('.slicetext');
@@ -129,18 +139,19 @@ function render(chart,nodes,faction){
    const surface=slice.querySelector('path.surface');
    if(!surface?.getBBox)continue;
    const {x,y,width,height}=surface.getBBox();
-   const fit=arrange(entries,width,height);
+   const fit=arrange(leaf.entries,width,height,leaf.score);
    let group=slice.querySelector('.opening-structure-icons');
    if(fit.scale<.28){if(group)group.setAttribute('visibility','hidden');continue;}
    if(!group){
     group=node('g',{class:'opening-structure-icons','aria-hidden':'true','pointer-events':'none',
      'data-piece-color':color},slice);
    }
-   const signature=fit.rows.map(r=>r.row.length).join('/');
+   const signature=fit.rows.map(r=>r.row.length).join('/')+'|'+(fit.score||'');
    if(group.getAttribute('data-rows')!==signature){
     group.replaceChildren();
     group.setAttribute('data-rows',signature);
-    let rowY=-fit.h/2;
+    const top=-(fit.h+(fit.score?21:0))/2;
+    let rowY=top;
     for(const {row,width} of fit.rows){
      let rowX=-width/2;
      for(const {key,count,width:entryWidth} of row){
@@ -150,6 +161,12 @@ function render(chart,nodes,faction){
       rowX+=entryWidth+4;
      }
      rowY+=34;
+    }
+    if(fit.score){
+     const text=node('text',{class:'opening-structure-score',x:0,y:top+fit.h+16,
+      'text-anchor':'middle',fill:'#fff',stroke:'#111','stroke-width':2.5,
+      'paint-order':'stroke','font-size':14,'font-family':'system-ui, sans-serif','font-weight':700},group);
+     text.textContent=fit.score;
     }
    }
    group.removeAttribute('visibility');

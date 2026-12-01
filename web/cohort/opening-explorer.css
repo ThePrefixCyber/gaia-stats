@@ -1,0 +1,26 @@
+:root{font-family:system-ui,sans-serif;color:#172f47;background:#eef2f6;line-height:1.48;color-scheme:light}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0}main{max-width:1380px;margin:auto;padding:20px clamp(10px,3vw,38px) 48px}
+header{margin-bottom:22px}header>a{color:#215f8d;font-weight:650}.kicker{color:#3d6586;text-transform:uppercase;letter-spacing:.13em;font-size:.75rem;font-weight:750;margin-top:20px}h1{font-size:clamp(2rem,5vw,3.7rem);letter-spacing:-.045em;margin:0;line-height:1.08}h2{font-size:1.1rem;margin:0}p{margin:8px 0}
+.panel{background:white;border:1px solid #cfdae4;border-radius:14px;padding:14px;margin-bottom:12px}
+button,select,input{font:inherit;color:inherit;min-width:0;border:1px solid #b4c6d8;border-radius:7px;padding:7px 10px;background:white}
+button{cursor:pointer;font-weight:650}button:hover:not(:disabled){background:#e9f2fa}button:disabled{opacity:.4;cursor:default}:focus-visible{outline:3px solid #236ca7;outline-offset:2px}
+#filters{display:flex;flex-wrap:wrap;gap:10px;align-items:end}#filters label{display:grid;gap:4px;font-size:.82rem;font-weight:640}#filters button{background:#144f7c;color:white}
+.setup-heading{display:flex;gap:8px 18px;align-items:baseline;flex-wrap:wrap}.setup-heading p,#coverage{font-size:.85rem;color:#48627b;margin:0}
+#dimensions{list-style:none;padding:0;margin:10px 0;display:flex;flex-wrap:wrap;gap:6px}
+.dimension{display:flex;align-items:center;padding:2px;gap:1px;border-radius:8px;border:1px solid #c7d7e6;background:#fafcfe}.dimension[data-enabled=true]{background:#e8f2fd;border-color:#a8c8e5}
+.dimension[data-target=true]{outline:2px dashed #245a83}.dimension label{display:flex;align-items:center;gap:5px;padding:3px;font-size:.85rem;white-space:nowrap;cursor:pointer}.dimension input{margin:0;accent-color:#185f97}
+.grip,.arrow{border:0;background:transparent;padding:3px 5px;font-size:.87rem;min-height:34px}.grip{touch-action:none;cursor:grab}.grip:active{cursor:grabbing}
+.plot-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}.plot-head nav{display:flex;gap:4px;align-items:center;flex-wrap:wrap}.plot-head nav button{padding:3px 7px;font-size:.82rem}.current{font-size:.82rem;font-weight:700;overflow-wrap:anywhere}
+#legend{display:flex;gap:5px;align-items:center;font-size:.74rem;color:#38546d}#legend i{width:116px;height:9px;border-radius:9px;background:linear-gradient(90deg,#ff3b30,#d1d5db 33%,#081d58 66%,#22c55e)}
+#status{min-height:1.5em;font-size:.88rem;color:#405e79}#canvas-host{position:relative;max-width:100%;overflow:hidden;border-radius:8px}
+#mosaic{display:block;width:100%;height:clamp(370px,62vh,720px);background:#f1f5f8}#plot[aria-busy=true] canvas{opacity:.45;pointer-events:none}
+#tooltip{position:absolute;z-index:2;max-width:min(290px,85%);background:#0b2239;color:white;border-radius:8px;padding:8px;font-size:.8rem;pointer-events:none;overflow-wrap:anywhere;box-shadow:0 3px 8px #1235}
+.details{padding-top:8px}.details p{font-size:.85rem}.details table{width:100%;border-collapse:collapse;text-align:left;font-size:.88rem}.details th,.details td{border-bottom:1px solid #dce5ee;padding:7px 6px;overflow-wrap:anywhere}.details td:first-child{width:65%}.details td:not(:first-child),.details th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}.details td button{text-align:left;border:0;padding:4px 5px;color:#174f7b}.paging{display:flex;justify-content:flex-end;gap:7px;margin-top:8px}.notes{color:#48627b;font-size:.87rem}.notes summary{cursor:pointer;font-weight:700}
+@media(max-width:620px){main{padding-top:10px}.panel{padding:9px}.dimension label{font-size:.78rem}.grip,.arrow{min-height:37px}.details td,.details th{padding:6px 4px}#mosaic{height:clamp(340px,55vh,560px)}}
+@media(max-width:620px){
+ #filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ #filters button{justify-self:start;align-self:end}
+ #dimensions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+ .dimension label{flex:1;white-space:normal;line-height:1.22;min-width:0}
+ .dimension input{flex:none}.dimension .grip,.dimension .arrow{padding-inline:4px}
+}

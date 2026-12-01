@@ -60,6 +60,15 @@ def enrich(game, rows):
                                        if buildings[pos] and pos not in unsupported else None)
         row['round_one_unavailable'] = ('Special building action requires reconstruction'
                                         if pos in unsupported else None)
+    from .openings import reconstruct
+    try:
+        reconstructed = reconstruct(data, tuple(row['faction'] for row in rows),
+                                    rows[0]['ruleset'] == 'lost-fleet')
+    except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+        # This optional evidence must never exclude a completed game.
+        reconstructed = {}
+    for row in rows:
+        row['round_one_opening'] = reconstructed.get(row['faction'], {})
     return rows
 
 
@@ -349,6 +358,16 @@ def export(dataset, filters):
     return output.getvalue().encode()
 
 
+
+OPENING_EXPLORER_ASSETS = {
+    '/cohort/opening-explorer': ('opening-explorer.html', 'text/html; charset=utf-8'),
+    '/cohort/opening-explorer/': ('opening-explorer.html', 'text/html; charset=utf-8'),
+    '/cohort/opening-explorer.css': ('opening-explorer.css', 'text/css; charset=utf-8'),
+    **{f'/cohort/{stem}.js': (f'{stem}.js', 'application/javascript') for stem in
+       ('opening-explorer', 'opening-explorer-worker', 'opening-explorer-icons')},
+}
+
+
 def response(dataset, path, filters):
     root = Path(__file__).resolve().parent.parent / 'web' / 'cohort'
     if path == '/cohort/':
@@ -357,7 +376,8 @@ def response(dataset, path, filters):
         script = (root / 'tile-labels.js').read_text()
         registry = json.loads((root / 'tile-labels.json').read_text())
         return script.replace('__TILE_REGISTRY__', json.dumps(registry)).encode(), 'application/javascript'
-    assets = {'/cohort/basic-tech.js': ('basic-tech.js', 'application/javascript'),
+    assets = {**OPENING_EXPLORER_ASSETS,
+              '/cohort/basic-tech.js': ('basic-tech.js', 'application/javascript'),
               '/cohort/opening-icons.js': ('opening-icons.js', 'application/javascript'),
               '/cohort/app.js': ('app.js', 'application/javascript'),
               '/cohort/tables.js': ('tables.js', 'application/javascript'),

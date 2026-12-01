@@ -169,7 +169,7 @@ else if(kind==='round-one-structures'){
  const rootLabel=result.filters.faction?'Round 1: '+result.filters.faction:'Round 1 structures';
  const nodes=openingTree(cells,rootLabel),scoreStyle=treemapScoreStyle(nodes.map(c=>c.mean_score));
  openingNodes=nodes;
- el('note').textContent+=' '+scoreStyle.note+' Nested as overall → structure class → exact counts (mines, TS, lab, PI, academy 1, academy 2). Click a branch to inspect it. Parent scores are sample-weighted. Academy badges: blue = knowledge, green = QIC action, yellow = credit action (Bal T’aks). The all-factions view shows both possible Academy 2 rewards.';
+ el('note').textContent+=' '+scoreStyle.note+' Nested as overall → structure class → exact counts (mines, TS, lab, PI, academy 1, academy 2). Click a branch to inspect it. Boxes with enough room show mean final net VP below the icons. Parent scores are sample-weighted. Academy badges: blue = knowledge, green = QIC action, yellow = credit action (Bal T’aks). The all-factions view shows both possible Academy 2 rewards.';
  traces=[{type:'treemap',ids:nodes.map(c=>c.id),labels:nodes.map(c=>c.structures&&openingIcons?openingIcons.caption(c.structures,result.filters.faction):c.label),parents:nodes.map(c=>c.parent),
   values:nodes.map(c=>c.samples),branchvalues:'total',marker:scoreStyle.marker,
   hovertext:nodes.map(c=>`Player observations=${c.samples}; mean net VP=${c.mean_score==null?'Unavailable':c.mean_score.toFixed(2)}<br>Mean pregame Elo=${c.mean_elo==null?'Unavailable':c.mean_elo.toFixed(2)} (rated n=${c.mean_elo_n})`),
@@ -193,6 +193,10 @@ function renderResult(data,q){
  el('status').textContent=`${data.games} games · ${data.samples} player-game observations · ${data.missing_elo} missing pregame Elo`;
  el('scope').hidden=el('mode').value==='lost-fleet';el('scope').textContent=el('mode').value==='base'?data.scope+'. Auction metadata is unavailable in these CSVs. All dynamic views use net scores, without historical score/quantile cutoffs.':'';
  el('csv').href='/cohort/api/export?'+q;
+ const openingQuery=new URLSearchParams();
+ for(const key of ['ruleset','player_count','faction','min_elo','lf_2p_4qic_mode'])if(q.has(key))openingQuery.set(key,q.get(key));
+ if(!openingQuery.has('player_count'))openingQuery.set('player_count','any');
+ if(el('opening-explorer'))el('opening-explorer').href='/cohort/opening-explorer?'+openingQuery;
  // Chart changes do not require rebuilding identical comparison tables.
  const signature=JSON.stringify([data.comparisons,data.setup_comparisons.technologies]);
  if(signature!==comparisonSignature){

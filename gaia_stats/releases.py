@@ -18,6 +18,7 @@ from .analysis import normalize
 from .cohort import enrich
 from .scoring import NORMALIZATION_VERSION
 from .identifiers import valid_slug
+from .openings import OPENING_REVISION
 
 
 def utc():return datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -103,7 +104,7 @@ def source_identity(seed_base,archive,legacy):
     if database.exists():
         with sqlite3.connect(database.resolve().as_uri()+'?mode=ro',uri=True) as db:
             entries=list(db.execute('SELECT mode,slug,sha256 FROM exports WHERE status="accepted" ORDER BY mode,slug'))
-    return {'normalization_version':NORMALIZATION_VERSION,'seed':digest(seed_base),'legacy':digest(legacy) if legacy else None,
+    return {'normalization_version':NORMALIZATION_VERSION,'opening_revision':OPENING_REVISION,'seed':digest(seed_base),'legacy':digest(legacy) if legacy else None,
             'accepted':hashlib.sha256(json.dumps(entries).encode()).hexdigest()}
 
 

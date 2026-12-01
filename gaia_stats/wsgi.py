@@ -26,7 +26,8 @@ def running_commit():
 
 
 class Application:
-    def __init__(self, dataset_path, classic_cache=None, base_cohort=None, seed_missing=True, code_commit=_UNSET):
+    def __init__(self, dataset_path, classic_cache=None, base_cohort=None, seed_missing=True, code_commit=_UNSET, opening_archive=None,
+                 opening_sidecar=None, opening_identity=None):
         self.path = Path(dataset_path)
         self.classic_cache = classic_cache
         self.base_cohort = Path(base_cohort) if base_cohort else None
@@ -34,6 +35,12 @@ class Application:
         self.cohort_cache = OrderedDict()
         self.cache_lock = Lock()
         self.cohort_cache_bytes = 0
+        self.opening_archive = opening_archive
+        self.opening_sidecar = opening_sidecar
+        self.opening_identity = opening_identity
+        self.opening_lock = Lock()
+        self.opening_cache = OrderedDict()
+        self.opening_fallback = None
         self.lock = Lock()
         self.dataset = None
         self.version = None
@@ -57,9 +64,46 @@ class Application:
                 self.dataset, self.version = candidate, version
             return self.dataset, self.version
 
+    def opening_response(self, filters):
+        from .openings import accepted_lf_fallback, base_signatures, checked_filters, lf_signatures, report, sidecar_version
+        elo = checked_filters(filters)
+        mode = filters['ruleset']
+        if mode == 'base' and self.base_cohort is None:
+            raise ValueError('Base cohort database not configured')
+        with self.opening_lock:
+            if mode == 'base':
+                stat = self.base_cohort.stat()
+                supplemental = sidecar_version(self.opening_sidecar, self.opening_identity)
+                version = stat.st_mtime_ns, stat.st_size, supplemental
+            else:
+                dataset, version = self.load_snapshot()
+            key = version, tuple(sorted(filters.items()))
+            hit = self.opening_cache.get(key)
+            if hit is not None:
+                self.opening_cache.move_to_end(key)
+                return hit
+            if mode == 'base':
+                signatures = base_signatures(
+                    self.base_cohort, filters, elo, self.opening_sidecar if supplemental else None,
+                    self.opening_identity)
+            else:
+                if not self.opening_fallback or self.opening_fallback[0] != version:
+                    fallback = accepted_lf_fallback(self.opening_archive, dataset['rows']) if self.opening_archive else {}
+                    self.opening_fallback = (version, fallback)
+                signatures = lf_signatures(dataset['rows'], filters, elo, self.opening_fallback[1])
+            body = json.dumps(report(signatures, mode), separators=(',', ':'), allow_nan=False).encode()
+            result = body, 'application/json'
+            if len(body) <= 2 * 1024 * 1024:
+                self.opening_cache[key] = result
+                if len(self.opening_cache) > 8:
+                    self.opening_cache.popitem(last=False)
+            return result
+
     def cohort_response(self, path, filters):
-        from .cohort import response
-        if path == '/cohort/tile-labels.js':
+        if path == '/cohort/api/openings':
+            return self.opening_response(filters)
+        from .cohort import OPENING_EXPLORER_ASSETS, response
+        if path == '/cohort/tile-labels.js' or path in OPENING_EXPLORER_ASSETS:
             return response(None, path, {})
         allowed={'ruleset','plot','player_count','faction','min_elo','lf_2p_4qic_mode',
                  'layout','auction','faction_variant','final_scoring','final_scoring2'}
@@ -188,8 +232,13 @@ class ReleaseApplication:
                     with self.work_lock:
                         manifest=validate(path)
                         if manifest.get('schema_version')!=1:raise ValueError('Unsupported data release')
+                        from .openings import OPENING_REVISION
+                        opening_identity = path.name + ':' + manifest['sha256']['base.sqlite'] + ':' + str(OPENING_REVISION)
                         app=Application(path/'lost-fleet.json',classic_cache=self.classic_cache,
-                                        base_cohort=path/'base.sqlite',seed_missing=False,code_commit=self.commit)
+                                        base_cohort=path/'base.sqlite',seed_missing=False,code_commit=self.commit,
+                                        opening_archive=self.root.parent/'archive',
+                                        opening_sidecar=self.root/'round-one-cache.sqlite3',
+                                        opening_identity=opening_identity)
                         app.cohort_lock=self.work_lock
                         self.active,self.app,self.manifest=path,app,manifest
                 app,manifest=self.app,self.manifest

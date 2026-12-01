@@ -32,6 +32,17 @@ def run(root,seed_base,archive,legacy=None,*,client=None,max_pages=20,max_downlo
         started=time.monotonic()
         try:
             if not dry_run:
+                prior_openings_release = current(root)
+                if prior_openings_release and max_seconds >= 30:
+                    try:
+                        from .opening_sidecar import build as derive_openings
+                        status['openings_derivation'] = derive_openings(
+                            root, prior_openings_release, archive, budget=min(90, max_seconds / 6))
+                    except Exception:
+                        # This is disposable derivative work; do not turn its
+                        # failure into a failed collection or change the pointer.
+                        status['openings_derivation'] = {'state': 'unavailable'}
+            if not dry_run:
                 client=client or ArchiveClient(interval=1.1,attempts=3)
                 # Base collection is stopped; retain its archive and published rows.
                 # The separate static-CSV transition does not happen in this refresh.

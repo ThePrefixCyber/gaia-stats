@@ -218,3 +218,5 @@ asset on gpstats.dev, game artwork, rulebooks or third-party data.
 Rules references: [official base rulebook](https://capstone-games.com/cdn/shop/files/Gaia-Project-Rules-CG.0609sm2_1.pdf?v=15399621975902927537)
 and [official Lost Fleet rulebook](https://capstone-games.com/cdn/shop/files/GP_Exp_Rule_EN_V1_Web.pdf?v=6134275372584409409).
 Game records come from [boardgamers.space](https://www.boardgamers.space/boardgame/gaia-project).
+
+Round 1 explorer: see [grouping semantics and performance tests](docs/round-one-explorer.md).

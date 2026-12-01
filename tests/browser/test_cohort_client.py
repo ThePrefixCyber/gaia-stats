@@ -310,6 +310,16 @@ class CohortBrowserTests(unittest.TestCase):
         self.assertEqual(chart.locator('g.slice:has(> .opening-structure-icons) > g.slicetext:visible').count(), 0)
         self.assertTrue(chart.get_by_text('Round 1 structures', exact=True).first.is_visible())
         self.assertTrue(icons.get_by_text('×3', exact=True).first.is_visible())
+        self.assertTrue(icons.locator('.opening-structure-score').first.is_visible())
+        self.assertTrue(icons.locator('.opening-structure-score').evaluate_all('''captions =>
+            captions.every(caption => {
+                const score = caption.getBoundingClientRect();
+                const above = [...caption.parentNode.querySelectorAll('[data-building]')]
+                    .map(building => building.getBoundingClientRect().bottom);
+                const tile = caption.closest('.slice').querySelector('.surface').getBoundingClientRect();
+                return /[0-9]+[.][0-9] VP$/.test(caption.textContent) &&
+                    score.top >= Math.max(...above) && score.bottom <= tile.bottom;
+            })'''))
         self.page.set_viewport_size({'width': 390, 'height': 844})
         self.page.wait_for_function("document.querySelector('#chart').layout.width < 400")
         self.page.select_option('[name=faction]', 'baltaks')
