@@ -11,6 +11,7 @@ let saved={};try{saved=JSON.parse(sessionStorage.getItem('gaia-opening-controls'
 let order=Array.isArray(saved.order)&&saved.order.length===6&&new Set(saved.order).size===6&&saved.order.every(key=>keys.includes(key))?saved.order:keys.slice();
 let enabled=new Set(Array.isArray(saved.enabled)?saved.enabled.filter(key=>keys.includes(key)):keys), path=[], page=0;
 let token=0, request=0, catalogToken=0, catalogController, metadata=null, view=null, worker;
+let bgaAvailable=false;
 let faction='', mode='lost-fleet', filtersUsed='', drag=null;
 const viewKeys=()=>order.filter(key=>enabled.has(key));
 function remember(){try{sessionStorage.setItem('gaia-opening-controls',JSON.stringify({order,enabled:[...enabled]}));}catch{}}
@@ -68,10 +69,11 @@ async function catalog(preserve=''){
  if(preserve)field.add(new Option(prettyFaction(preserve),preserve,true,true));
  field.disabled=true;
  try{
-  const response=await fetch('/cohort/api/catalog?ruleset='+form.elements.ruleset.value,{signal:catalogController.signal});
+  const response=await fetch('/cohort/api/catalog?ruleset='+form.elements.ruleset.value+(form.elements.ruleset.value==='lost-fleet'?'&include_bga=1':''),{signal:catalogController.signal});
   if(!response.ok)throw Error('Faction list unavailable');
   const data=await response.json();
   if(seq!==catalogToken)return;
+  bgaAvailable=data.bga_available===true;syncBga();
   field.replaceChildren(new Option('All factions',''),...(data.faction||[]).map(f=>new Option(prettyFaction(f),f)));
   field.value=preserve;
   if(field.selectedIndex<0){field.value='';if(preserve)load();}
@@ -99,13 +101,15 @@ function syncVariant(){
  const visible=form.elements.ruleset.value==='lost-fleet'&&['','2'].includes(form.elements.player_count.value);
  field.disabled=!visible;$('variant-label').hidden=!visible;
 }
+function syncBga(){const field=form.elements.include_bga;if(!field)return;const lf=form.elements.ruleset.value==='lost-fleet',eligible=['','4'].includes(form.elements.player_count.value)&&!form.elements.min_elo.value&&form.elements.lf_2p_4qic_mode.value!=='variant-only';$('bga-label').hidden=!lf;field.disabled=!lf||!eligible||!bgaAvailable;$('bga-help').textContent=!bgaAvailable?'No BGA games are published.':!eligible?'Choose four players or Any, with no Elo cutoff or 2-player-only variant.':'Four-player Lost Fleet sample. BGA Elo is not used.';}
 function query(){
- syncVariant();
+ syncVariant();syncBga();
  const q=new URLSearchParams();
  for(const key of ['ruleset','player_count','faction','min_elo','lf_2p_4qic_mode']){
   const field=form.elements[key];
   if(field.value&&(!field.disabled||key==='faction'))q.set(key,field.value);
  }
+ const bga=form.elements.include_bga;if(bga?.checked&&!bga.disabled)q.set('include_bga','1');
  return q;
 }
 function load(){
@@ -115,11 +119,11 @@ function load(){
   if(metadata&&filtersUsed===serialized)return;
   filtersUsed=serialized;faction=q.get('faction')||'';mode=q.get('ruleset');metadata=null;view=null;path=[];page=0;
   const url=new URL(location.href);
-  for(const key of ['ruleset','player_count','faction','min_elo','lf_2p_4qic_mode'])url.searchParams.delete(key);
-  for(const key of ['ruleset','faction','min_elo','lf_2p_4qic_mode'])if(q.has(key))url.searchParams.set(key,q.get(key));
+  for(const key of ['ruleset','player_count','faction','min_elo','lf_2p_4qic_mode','include_bga'])url.searchParams.delete(key);
+  for(const key of ['ruleset','faction','min_elo','lf_2p_4qic_mode','include_bga'])if(q.has(key))url.searchParams.set(key,q.get(key));
   url.searchParams.set('player_count',q.get('player_count')||'any');
   history.replaceState(null,'',url);
-  $('back').href='/?ruleset='+mode;
+  $('back').href='/?ruleset='+mode+(q.has('include_bga')?'&include_bga=1':'');
   $('plot').setAttribute('aria-busy','true');$('status').textContent='Loading opening data…';
   $('details').hidden=true;$('breadcrumbs').replaceChildren();$('coverage').textContent='';queuePaint();
   getWorker().postMessage({type:'load',token:++token,query:serialized});
@@ -160,9 +164,12 @@ function updateScreen(){
 $('previous').onclick=()=>{page--;refreshView();};
 $('next').onclick=()=>{page++;refreshView();};
 form.onsubmit=event=>{event.preventDefault();load();};
-form.elements.ruleset.onchange=()=>{catalog();load();};
+form.elements.ruleset.onchange=()=>{bgaAvailable=false;catalog().then(load);};
 form.elements.faction.onchange=load;
-form.elements.player_count.onchange=syncVariant;
+form.elements.player_count.onchange=()=>{syncVariant();syncBga();};
+form.elements.min_elo.addEventListener('input',syncBga);
+form.elements.lf_2p_4qic_mode.addEventListener('change',syncBga);
+if(form.elements.include_bga){form.elements.include_bga.checked=params.get('include_bga')==='1';form.elements.include_bga.onchange=load;}
 const startMode=params.get('ruleset'),startPlayer=params.get('player_count'),startFaction=params.get('faction');
 if(startMode==='base')form.elements.ruleset.value='base';
 if(['2','3','4','any'].includes(startPlayer))form.elements.player_count.value=startPlayer==='any'?'':startPlayer;
@@ -321,5 +328,6 @@ canvas.onpointerleave=hideTooltip;
 canvas.onclick=event=>{const {entry}=hit(event);if(entry)drill(entry.cell.id);};
 if(window.ResizeObserver)new ResizeObserver(queuePaint).observe(canvas);
 else window.addEventListener('resize',queuePaint);
-controls();catalog(startFaction);load();
+controls();
+if(form.elements.include_bga?.checked)catalog(startFaction).then(load);else{catalog(startFaction);load();}
 })();
