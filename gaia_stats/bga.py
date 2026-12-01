@@ -1,0 +1,139 @@
+"""Validate sanitized, explicitly supplied BGA observations. No site access."""
+import json
+from pathlib import Path
+import re
+from threading import Lock
+
+from .chart_groups import STRUCTURE_ORDER
+from .openings import DIMENSIONS, SHIPS
+
+MAX_BYTES = 128 * 1024
+# Pilot scope is deliberately not an ongoing ingestion job.
+MAX_GAMES = 2
+FACTIONS = frozenset('ambas baltaks bescods darkanians firaks geodens gleens hadsch-hallas itars ivits lantids moweyds nevlas space-giants taklons terrans tinkeroids xenos'.split())
+TABLE = re.compile(r'[1-9][0-9]{5,11}\Z')
+KEYS = frozenset('charging ship-entry round-bonus federation-token pass-booster pass-technology other technology final-1 final-2 research resources auction income'.split())
+
+
+def opted_in(filters):
+    return (filters.get('include_bga') == '1' and
+            filters.get('ruleset', 'lost-fleet') == 'lost-fleet' and
+            not filters.get('min_elo') and
+            filters.get('player_count') in (None, '', '4'))
+
+
+def _require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def _counts(value):
+    return (isinstance(value, list) and len(value) == len(STRUCTURE_ORDER)
+            and all(type(n) is int and 0 <= n <= 24 for n in value) and sum(value) > 0)
+
+
+def normalize(payload):
+    _require(isinstance(payload, dict) and set(payload) == {'schema_version', 'games'}
+             and type(payload['schema_version']) is int and payload['schema_version'] == 1, 'Invalid BGA supplement schema')
+    games = payload['games']
+    _require(isinstance(games, list) and 0 < len(games) <= MAX_GAMES, 'Expected one or two BGA games')
+    ids = set()
+    out = []
+    for game in games:
+        _require(isinstance(game, dict) and set(game) == {'table', 'ruleset', 'finished', 'rounds', 'seats'},
+                 'Invalid BGA game evidence')
+        table = game['table']
+        _require(type(table) is str and TABLE.fullmatch(table) and table not in ids, 'Invalid or duplicate BGA table')
+        ids.add(table)
+        _require(game['ruleset'] == 'lost-fleet' and game['finished'] is True and type(game['rounds']) is int
+                 and game['rounds'] == 6, 'Only finished six-round Lost Fleet games are supported')
+        seats = game['seats']
+        _require(isinstance(seats, list) and len(seats) == 4, 'BGA pilot requires four seats')
+        factions = set()
+        for seat in seats:
+            _require(isinstance(seat, dict) and set(seat) == {
+                'faction', 'final_vp', 'bid_vp', 'vp', 'starting', 'buildings', 'ships', 'tracks',
+                'basic_count', 'advanced_count', 'federation_count'
+            }, 'Invalid BGA seat evidence')
+            faction, score, bid = (seat[key] for key in ('faction', 'final_vp', 'bid_vp'))
+            _require(isinstance(faction, str) and faction in FACTIONS and faction not in factions,
+                     'Invalid or duplicate BGA faction')
+            factions.add(faction)
+            _require(type(score) is int and type(bid) is int and 0 <= bid <= 150
+                     and 100 <= score + bid <= 500, 'BGA score outside the accepted range')
+            parts = seat['vp']
+            _require(isinstance(parts, dict) and set(parts) <= KEYS and
+                     all(type(v) is int and -500 <= v <= 500 for v in parts.values()) and
+                     all(parts.get(k, 0) <= 0 for k in ('auction', 'charging', 'ship-entry')) and
+                     parts.get('ship-entry', 0) % 5 == 0 and parts.get('auction', 0) == -bid and
+                     10 + sum(parts.values()) == score, 'BGA score ledger does not reconcile')
+            _require(_counts(seat['starting']) and _counts(seat['buildings']), 'Invalid BGA buildings')
+            tracks = seat['tracks']
+            _require(isinstance(tracks, list) and len(tracks) == 6 and
+                     all(type(n) is int and 0 <= n <= 5 for n in tracks), 'Invalid BGA research levels')
+            for key in ('basic_count', 'advanced_count', 'federation_count'):
+                _require(type(seat[key]) is int and 0 <= seat[key] <= 20, 'Invalid BGA tile count')
+            ships = seat['ships']
+            _require(isinstance(ships, list) and all(isinstance(s, str) and s in SHIPS for s in ships)
+                     and len(ships) == len(set(ships)), 'Invalid BGA ship evidence')
+        scores = [s['final_vp'] for s in seats]
+        top_count = scores.count(max(scores))
+        for seat in seats:
+            score, faction, bid = seat['final_vp'], seat['faction'], seat['bid_vp']
+            profile = dict.fromkeys(DIMENSIONS)
+            profile.update(buildings=seat['buildings'], tracks=seat['tracks'], ships=sorted(seat['ships']))
+            for dim, field in (('basic', 'basic_count'), ('advanced', 'advanced_count'),
+                               ('federations', 'federation_count')):
+                if not seat[field]:
+                    profile[dim] = []
+            out.append({
+                'source': 'bga', 'game_id': 'bga:' + table, 'ruleset': 'lost-fleet', 'player_count': 4,
+                'faction': faction, 'opponents': sorted(factions - {faction}),
+                'score': score, 'score_before_bid': score + bid, 'bid': bid,
+                'rank': 1 + sum(s > score for s in scores),
+                'win_share': 1 / top_count if score == max(scores) else 0,
+                'score_verified': True, 'score_delta': 0,
+                # Ratings from different sites are not directly comparable.
+                'elo': None, 'table_elo': None, 'opponent_elo': None,
+                'layout': 'unknown', 'auction': 'unknown', 'faction_variant': 'unknown',
+                'lf_2p_4qic_effective': False,
+                # The named map and score ledger are verified, not BGS's tile IDs or scoring categories.
+                'round_scorings': [], 'final_scorings': [], 'technologies': {},
+                'ship_technologies': {}, 'owned_technologies': None,
+                'initial_structures': dict(zip(STRUCTURE_ORDER, seat['starting'])),
+                'round_one_structures': dict(zip(STRUCTURE_ORDER, seat['buildings'])),
+                'round_one_opening': profile,
+                'scoring_vp': None, 'vp_ledger_complete': False, 'vp_sources': {},
+                'vp_sources_raw': {'initial': 10, **seat['vp']},
+            })
+    return tuple(out)
+
+
+class Supplement:
+    """Fail closed without touching the main release; cache one file version."""
+    def __init__(self, path=None):
+        self.path = Path(path) if path else None
+        self.lock = Lock()
+        self.cached = None, ()
+
+    def snapshot(self):
+        if self.path is None:
+            return None, ()
+        with self.lock:
+            try:
+                stat = self.path.stat()
+                v = stat.st_ino, stat.st_mtime_ns, stat.st_size
+                if v != self.cached[0]:
+                    rows = ()
+                    try:
+                        with self.path.open('rb') as f:
+                            data = f.read(MAX_BYTES + 1)
+                        _require(len(data) <= MAX_BYTES, 'BGA supplement too large')
+                        rows = normalize(json.loads(data))
+                    except (OSError, ValueError, TypeError):
+                        pass
+                    self.cached = v, rows
+                return self.cached
+            except OSError:
+                self.cached = None, ()
+                return self.cached
