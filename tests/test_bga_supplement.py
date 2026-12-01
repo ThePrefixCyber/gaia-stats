@@ -1,0 +1,114 @@
+import copy
+import csv
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from urllib.parse import urlencode
+
+from gaia_stats.bga import normalize, Supplement
+from gaia_stats.cohort import PLOTS, enrich
+from gaia_stats.analysis import normalize as normalize_bgs
+from gaia_stats.wsgi import Application
+
+
+def fixture():
+    def game(number):
+        return {'table': str(number), 'ruleset': 'lost-fleet', 'finished': True, 'rounds': 6, 'seats': [
+            {'faction': name, 'final_vp': score-bid, 'bid_vp': bid, 'vp': {'other': score-5, 'ship-entry': -5, 'auction': -bid},
+             'starting': [2,0,0,0,0,0], 'buildings': [i+1,1,0,0,0,0], 'tracks': [1,0,0,0,0,0],
+             'ships': ['eclipse'], 'basic_count': 1, 'advanced_count': 0, 'federation_count': i % 2}
+            for i, (name, score, bid) in enumerate(zip(['hadsch-hallas','nevlas','space-giants','bescods'],
+                                                       [140, 145, 130, 120], [0, 5, 0, 0]))]}
+    return {'schema_version': 1, 'games': [game(123456), game(654321)]}
+
+
+class BgaSupplementTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        path = Path(self.tmp.name)
+        raw = json.loads((Path(__file__).parent / 'fixtures/cohort/Admirable-falcon-401.json').read_text())
+        dataset = path / 'dataset.json'
+        self.bgs = enrich(raw, normalize_bgs(raw))
+        dataset.write_text(json.dumps({'schema_version':1, 'rows':self.bgs}))
+        self.bga = path / 'allowed.json'
+        self.bga.write_text(json.dumps(fixture()))
+        self.app = Application(dataset, bga_supplement=Supplement(self.bga), code_commit=None)
+
+    def request(self, name, **qs):
+        status = []
+        path = '/healthz' if name == 'healthz' else '/cohort/api/' + name
+        payload = b''.join(self.app({'REQUEST_METHOD':'GET','PATH_INFO':path,
+                                   'QUERY_STRING':urlencode({'ruleset':'lost-fleet', **qs})},
+                                   lambda s,h: status.append(s)))
+        return status[0], payload
+
+    def body(self, name, **kwargs):
+        status, body = self.request(name, **kwargs)
+        self.assertEqual(status, '200 OK', body)
+        return json.loads(body)
+
+    def test_inclusion_summary_export_explorer_and_health(self):
+        baseline = self.body('stats', plot='round-one-structures')
+        mix = self.body('stats', plot='round-one-structures', include_bga='1')
+        self.assertEqual((mix['games']-baseline['games'],mix['samples']-baseline['samples'],mix['bga_games']), (2,8,2))
+        off = self.body('openings')
+        on = self.body('openings', include_bga='1')
+        self.assertEqual(on['samples']-off['samples'], 8)
+        for dimension in ('buildings','ships','advanced','tracks'):
+            self.assertEqual(on['coverage'][dimension]-off['coverage'][dimension], 8)
+        self.assertEqual(on['coverage']['basic'], off['coverage']['basic'])
+        self.assertEqual(on['coverage']['federations']-off['coverage']['federations'], 4)
+        self.assertEqual(self.body('healthz')['games'], baseline['games'])
+        for flag in ({'player_count':'2'},{'player_count':'3'},{'min_elo':'100'},{'lf_2p_4qic_mode':'variant-only'}):
+            self.assertEqual(self.body('stats', include_bga='1', plot='round-one-structures', **flag)['bga_games'], 0)
+        self.assertEqual(self.body('stats', include_bga='1', faction='nevlas', plot='round-one-structures')['bga_games'], 2)
+        status, body = self.request('export', include_bga='1')
+        self.assertEqual(status, '200 OK')
+        csv_rows = list(csv.DictReader(io.StringIO(body.decode())))
+        new = [r for r in csv_rows if r['source']=='bga']
+        self.assertEqual(len(new), 8)
+        n = next(r for r in new if r['faction']=='nevlas')
+        self.assertEqual((n['score'],n['score_before_bid'],n['rank'],n['win_share']), ('140','145','1','0.5'))
+        self.assertNotIn(b'score_before_bid', self.request('export')[1])
+
+    def test_unknown_evidence_does_not_become_zero_or_match_setup_filters(self):
+        for plot in PLOTS:
+            result = self.body('stats', include_bga='1', plot=plot)
+            chart = result['plots'][plot]
+            if plot == 'final-scoring':
+                self.assertTrue(all(len(c['tiles']) == 2 for c in chart['cells']))
+            if plot == 'round-scoring':
+                self.assertTrue(all(c['y'] for c in chart['cells']))
+        for extra in ({'round1':'score1'}, {'final_scoring':'final1'}, {'adv-terra':'adv1'}):
+            self.assertEqual(self.body('stats', include_bga='1', plot='round-one-structures', **extra)['bga_games'], 0)
+
+    def test_fail_closed_and_reload_cached_queries_after_replacement(self):
+        before = self.body('stats', plot='round-one-structures')
+        self.assertTrue(self.body('catalog', include_bga='1')['bga_available'])
+        self.assertEqual(self.body('stats', plot='round-one-structures', include_bga='1')['bga_games'], 2)
+        self.assertEqual(self.request('stats', include_bga='maybe')[0], '400 Bad Request')
+        self.bga.write_text('invalid')
+        self.assertFalse(self.body('catalog', include_bga='1')['bga_available'])
+        self.assertEqual(self.body('stats', plot='round-one-structures', include_bga='1')['bga_games'], 0)
+        self.assertEqual(self.body('stats', plot='round-one-structures'), before)
+        self.bga.write_text(json.dumps(fixture()))
+        self.assertEqual(self.body('stats', plot='round-one-structures', include_bga='1')['bga_games'], 2)
+        self.bga.unlink()
+        self.assertEqual(self.body('openings', include_bga='1'), self.body('openings'))
+
+    def test_reject_invalid_game_and_ledger(self):
+        for mutate in (lambda p:p['games'][0].update(ruleset='base'),
+                       lambda p:p['games'][0].update(finished=False),
+                       lambda p:p['games'][0].update(rounds=5),
+                       lambda p:p['games'][0]['seats'].pop(),
+                       lambda p:p['games'][0]['seats'][0].update(final_vp=180),
+                       lambda p:p['games'][0]['seats'][0].update(player='removed'),
+                       lambda p:p['games'][0]['seats'][0].update(tracks=[-1]*6),
+                       lambda p:p['games'].append(copy.deepcopy(p['games'][0]))):
+            p=fixture()
+            mutate(p)
+            with self.assertRaises(ValueError):
+                normalize(p)
