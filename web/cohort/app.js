@@ -29,7 +29,7 @@ function cachedResponse(q){
 }
 try{memories=JSON.parse(sessionStorage.getItem('gaia-cohort-filters')||'{}');}catch{}
 let rememberedMode;try{rememberedMode=sessionStorage.getItem('gaia-cohort-mode');}catch{}
-const explicitMode=new URLSearchParams(location.search).get('ruleset');const initialMode=['base','lost-fleet'].includes(explicitMode)?explicitMode:rememberedMode;if(['base','lost-fleet'].includes(initialMode))el('mode').value=initialMode;
+const entryParams=new URLSearchParams(location.search), explicitMode=entryParams.get('ruleset');let sharedBga=entryParams.get('include_bga')==='1', bgaAvailable=false;const initialMode=['base','lost-fleet'].includes(explicitMode)?explicitMode:rememberedMode;if(['base','lost-fleet'].includes(initialMode))el('mode').value=initialMode;
 function save(){if(!loadedMode||form.querySelector('fieldset').disabled)return;memories[loadedMode]={...Object.fromEntries(new FormData(form)),plot:el('plot').value,frequency_view:el('frequency-view').value,lf_2p_4qic_mode:form.elements.lf_2p_4qic_mode.value,layout:form.elements.layout.disabled?(memories[loadedMode]?.layout||''):form.elements.layout.value};try{sessionStorage.setItem('gaia-cohort-filters',JSON.stringify(memories));}catch{}}
 function syncVariantControl(){const field=form.elements.lf_2p_4qic_mode;const visible=el('mode').value==='lost-fleet'&&['','2'].includes(form.elements.player_count.value);field.disabled=!visible;field.parentElement.hidden=!visible;}
 function syncLayoutControl(){const field=form.elements.layout;const known=new Set([...field.options].map(option=>option.value).filter(value=>value&&!['unknown','any'].includes(value.trim().toLowerCase())));field.disabled=known.size<=1;field.parentElement.hidden=field.disabled;}
@@ -43,7 +43,8 @@ function rejectInvalidElo(){
  setChartLoading(false,el('status').textContent);
 }
 function onEloInput(){if(!validateElo())rejectInvalidElo();}
-function query(){syncVariantControl();syncLayoutControl();const q=new URLSearchParams(new FormData(form));q.set('ruleset',el('mode').value);q.set('plot',el('plot').value);for(const [key,value] of [...q])if(value==='')q.delete(key);return q;}
+function syncBga(){const field=form.elements.include_bga;if(!field)return;const lf=el('mode').value==='lost-fleet',eligible=['','4'].includes(form.elements.player_count.value)&&!form.elements.min_elo.value&&form.elements.lf_2p_4qic_mode.value!=='variant-only';el('bga-label').hidden=!lf;field.disabled=!lf||!eligible||!bgaAvailable;el('bga-help').textContent=!bgaAvailable?'No BGA games are published.':!eligible?'Choose four players or Any, with no Elo cutoff or 2-player-only variant.':'Four-player Lost Fleet sample. BGA Elo is not used.';}
+function query(){syncVariantControl();syncLayoutControl();syncBga();const q=new URLSearchParams(new FormData(form));q.set('ruleset',el('mode').value);q.set('plot',el('plot').value);for(const [key,value] of [...q])if(value==='')q.delete(key);return q;}
 function table(target,rows,columns,options){GaiaTables.render(target,rows,columns,options);}
 // Fixed score landmarks: filtering changes the visible range, never a score's
 // color. Smooth tails distinguish values outside the usual 0–300 VP range.
@@ -191,10 +192,11 @@ if(window.Plotly){
 function renderResult(data,q){
  result=data;
  el('status').textContent=`${data.games} games · ${data.samples} player-game observations · ${data.missing_elo} missing pregame Elo`;
+ if(q.has('include_bga'))el('status').textContent+=' · '+(data.bga_games??0)+' BGA games';
  el('scope').hidden=el('mode').value==='lost-fleet';el('scope').textContent=el('mode').value==='base'?data.scope+'. Auction metadata is unavailable in these CSVs. All dynamic views use net scores, without historical score/quantile cutoffs.':'';
  el('csv').href='/cohort/api/export?'+q;
  const openingQuery=new URLSearchParams();
- for(const key of ['ruleset','player_count','faction','min_elo','lf_2p_4qic_mode'])if(q.has(key))openingQuery.set(key,q.get(key));
+ for(const key of ['ruleset','player_count','faction','min_elo','lf_2p_4qic_mode','include_bga'])if(q.has(key))openingQuery.set(key,q.get(key));
  if(!openingQuery.has('player_count'))openingQuery.set('player_count','any');
  if(el('opening-explorer'))el('opening-explorer').href='/cohort/opening-explorer?'+openingQuery;
  // Chart changes do not require rebuilding identical comparison tables.
@@ -239,7 +241,7 @@ async function update({refresh=false}={}){
   if(current===generation){requestController=null;pendingKey=null;setChartLoading(false,el('status').textContent);}
  }
 }
-form.onsubmit=e=>{e.preventDefault();update({refresh:true});};el('plot').onchange=()=>update();form.elements.faction.onchange=()=>update();form.elements.player_count.onchange=syncVariantControl;form.elements.min_elo.oninput=onEloInput;form.elements.min_elo.oninvalid=onEloInput;
+form.onsubmit=e=>{e.preventDefault();update({refresh:true});};el('plot').onchange=()=>update();form.elements.faction.onchange=()=>update();form.elements.player_count.onchange=()=>{syncVariantControl();syncBga();};form.elements.min_elo.oninput=()=>{onEloInput();syncBga();};form.elements.lf_2p_4qic_mode.addEventListener('change',syncBga);if(form.elements.include_bga)form.elements.include_bga.onchange=()=>update({refresh:true});form.elements.min_elo.oninvalid=onEloInput;
 el('frequency-view').onchange=()=>{save();draw();};
 // The form still belongs to loadedMode when the selector changes. Never save
 // half-loaded or disabled fields under a newly selected mode.
@@ -253,13 +255,14 @@ async function loadMode(){
  for(const id of ['comparison','tech-comparison','metrics'])el(id).replaceChildren();
  if(!el('chart').hasChildNodes())el('chart').textContent='Loading…';
  try{
-  const response=await fetch('/cohort/api/catalog?ruleset='+mode,{signal});const catalog=await response.json();if(!response.ok)throw Error(catalog.error||'Catalog unavailable');if(current!==generation)return;
-  form.reset();el('rounds').replaceChildren();el('techs').replaceChildren();
+  const response=await fetch('/cohort/api/catalog?ruleset='+mode+(mode==='lost-fleet'?'&include_bga=1':''),{signal});const catalog=await response.json();if(!response.ok)throw Error(catalog.error||'Catalog unavailable');if(current!==generation)return;
+  form.reset();bgaAvailable=catalog.bga_available===true;el('rounds').replaceChildren();el('techs').replaceChildren();
   for(const key of ['faction','layout','auction','faction_variant','final_scoring','final_scoring2']){const select=form.elements[key];select.replaceChildren(new Option('All / any',''));for(const value of [...new Set((catalog[key.startsWith('final_scoring')?'final_scorings':key]||[]).filter(value=>typeof value==='string'&&value.trim()))].filter(value=>key!=='faction_variant'||value!=='more-balanced'))select.add(new Option(key.startsWith('final_scoring')?GaiaTiles.label('final',value):key==='faction'?GaiaTiles.faction(value):value,value));}
   for(let i=1;i<=6;i++){const label=document.createElement('label');label.textContent='Round '+i;const select=document.createElement('select');select.name='round'+i;select.add(new Option('Any',''));for(const value of catalog.round_scorings)select.add(new Option(GaiaTiles.label('round',value),value));label.append(select);el('rounds').append(label);}
   for(const slot of ['adv-terra','adv-nav','adv-int','adv-gaia','adv-eco','adv-sci',...(mode==='lost-fleet'?['adv-ext']:[])]){const label=document.createElement('label');label.textContent=GaiaTiles.position(slot);const select=document.createElement('select');select.name=slot;select.add(new Option('Any',''));for(const tile of catalog.advanced_technologies)select.add(new Option(GaiaTiles.label('advanced',tile),tile));label.append(select);el('techs').append(label);}
   for(const key of ['auction']){form.elements[key].disabled=mode==='base';form.elements[key].parentElement.hidden=mode==='base';}
-  form.elements.faction.disabled=false;form.elements.lf_2p_4qic_mode.disabled=false;form.elements.layout.disabled=false;const saved=memories[mode]||{};for(const [key,value] of Object.entries(saved)){const field=form.elements[key];if(field&&!field.disabled){if(field.tagName!=='SELECT'||[...field.options].some(o=>o.value===value))field.value=value;}}
+  form.elements.faction.disabled=false;form.elements.lf_2p_4qic_mode.disabled=false;form.elements.layout.disabled=false;const saved=memories[mode]||{};for(const [key,value] of Object.entries(saved)){const field=form.elements[key];if(field&&!field.disabled){if(field.type==='checkbox')field.checked=value==='1';else if(field.tagName!=='SELECT'||[...field.options].some(o=>o.value===value))field.value=value;}}
+  if(form.elements.include_bga){form.elements.include_bga.checked=mode==='lost-fleet'&&(sharedBga||saved.include_bga==='1');sharedBga=false;}
   el('plot').value=names[saved.plot]?saved.plot:'advanced-tech-frequency';
   el('frequency-view').value=saved.frequency_view==='position'?'position':'tile';
   syncVariantControl();syncLayoutControl();loadedMode=mode;form.querySelector('fieldset').disabled=false;form.elements.faction.disabled=false;el('plot').disabled=false;await update();
