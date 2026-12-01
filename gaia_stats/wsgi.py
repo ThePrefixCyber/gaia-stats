@@ -11,6 +11,7 @@ from urllib.parse import parse_qs
 
 from .__main__ import ingest, response_for
 from .legacy_cache import is_classic_path
+from .bga import Supplement, opted_in
 
 
 _UNSET = object()
@@ -27,7 +28,7 @@ def running_commit():
 
 class Application:
     def __init__(self, dataset_path, classic_cache=None, base_cohort=None, seed_missing=True, code_commit=_UNSET, opening_archive=None,
-                 opening_sidecar=None, opening_identity=None):
+                 opening_sidecar=None, opening_identity=None, bga_supplement=None):
         self.path = Path(dataset_path)
         self.classic_cache = classic_cache
         self.base_cohort = Path(base_cohort) if base_cohort else None
@@ -38,6 +39,7 @@ class Application:
         self.opening_archive = opening_archive
         self.opening_sidecar = opening_sidecar
         self.opening_identity = opening_identity
+        self.bga = bga_supplement if bga_supplement is not None else Supplement()
         self.opening_lock = Lock()
         self.opening_cache = OrderedDict()
         self.opening_fallback = None
@@ -77,7 +79,8 @@ class Application:
                 version = stat.st_mtime_ns, stat.st_size, supplemental
             else:
                 dataset, version = self.load_snapshot()
-            key = version, tuple(sorted(filters.items()))
+                bga_version, bga_rows = self.bga.snapshot() if opted_in(filters) else (None, ())
+            key = (version, bga_version if mode == 'lost-fleet' else None), tuple(sorted(filters.items()))
             hit = self.opening_cache.get(key)
             if hit is not None:
                 self.opening_cache.move_to_end(key)
@@ -90,7 +93,8 @@ class Application:
                 if not self.opening_fallback or self.opening_fallback[0] != version:
                     fallback = accepted_lf_fallback(self.opening_archive, dataset['rows']) if self.opening_archive else {}
                     self.opening_fallback = (version, fallback)
-                signatures = lf_signatures(dataset['rows'], filters, elo, self.opening_fallback[1])
+                from itertools import chain
+                signatures = lf_signatures(chain(dataset['rows'], bga_rows), filters, elo, self.opening_fallback[1])
             body = json.dumps(report(signatures, mode), separators=(',', ':'), allow_nan=False).encode()
             result = body, 'application/json'
             if len(body) <= 2 * 1024 * 1024:
@@ -100,13 +104,15 @@ class Application:
             return result
 
     def cohort_response(self, path, filters):
+        if filters.get('include_bga') not in (None, '1'):
+            raise ValueError('include_bga must be 1 when specified')
         if path == '/cohort/api/openings':
             return self.opening_response(filters)
         from .cohort import OPENING_EXPLORER_ASSETS, response
         if path == '/cohort/tile-labels.js' or path in OPENING_EXPLORER_ASSETS:
             return response(None, path, {})
         allowed={'ruleset','plot','player_count','faction','min_elo','lf_2p_4qic_mode',
-                 'layout','auction','faction_variant','final_scoring','final_scoring2'}
+                 'layout','auction','faction_variant','final_scoring','final_scoring2','include_bga'}
         allowed.update(f'round{i}' for i in range(1,7))
         allowed.update('adv-'+slot for slot in ('terra','nav','int','gaia','eco','sci','ext'))
         if set(filters)-allowed or any(len(str(v))>200 for v in filters.values()):
@@ -134,6 +140,13 @@ class Application:
                 stat = self.base_cohort.stat()
                 return ('base', stat.st_mtime_ns, stat.st_size), None
             dataset, version = self.load_snapshot()
+            if path == '/cohort/api/catalog' or opted_in(filters):
+                bga_version, rows = self.bga.snapshot()
+                if rows and opted_in(filters):
+                    dataset = {**dataset, 'rows': [*dataset['rows'], *rows]}
+                if path == '/cohort/api/catalog':
+                    dataset = {**dataset, 'bga_available': bool(rows)}
+                return ('lf', version, bga_version), dataset
             return ('lf', version), dataset
 
         def cached(key):
@@ -217,9 +230,10 @@ class Application:
 
 class ReleaseApplication:
     """Pin each request to one immutable release; discard old response caches on swap."""
-    def __init__(self,root,classic_cache=None):
+    def __init__(self,root,classic_cache=None,bga_path=None):
         self.root=Path(root);self.classic_cache=classic_cache;self.lock=Lock()
         self.active=None;self.app=None;self.manifest=None
+        self.bga=Supplement(bga_path)
         self.work_lock=Lock();self.commit=running_commit()
 
     def __call__(self,environ,start_response):
@@ -238,7 +252,7 @@ class ReleaseApplication:
                                         base_cohort=path/'base.sqlite',seed_missing=False,code_commit=self.commit,
                                         opening_archive=self.root.parent/'archive',
                                         opening_sidecar=self.root/'round-one-cache.sqlite3',
-                                        opening_identity=opening_identity)
+                                        opening_identity=opening_identity,bga_supplement=self.bga)
                         app.cohort_lock=self.work_lock
                         self.active,self.app,self.manifest=path,app,manifest
                 app,manifest=self.app,self.manifest
@@ -272,7 +286,9 @@ class ReleaseApplication:
 
 def create_app():
     if os.environ.get('GAIA_RELEASE_ROOT'):
-        return ReleaseApplication(os.environ['GAIA_RELEASE_ROOT'],os.environ.get('GAIA_CLASSIC_CACHE'))
+        return ReleaseApplication(os.environ['GAIA_RELEASE_ROOT'],os.environ.get('GAIA_CLASSIC_CACHE'),
+                                  os.environ.get('GAIA_BGA_SUPPLEMENT'))
     return Application(os.environ.get("GAIA_DATASET", "data/analysis.json"),
                        classic_cache=os.environ.get("GAIA_CLASSIC_CACHE"),
-                       base_cohort=os.environ.get("GAIA_BASE_COHORT"))
+                       base_cohort=os.environ.get("GAIA_BASE_COHORT"),
+                       bga_supplement=Supplement(os.environ.get("GAIA_BGA_SUPPLEMENT")))
