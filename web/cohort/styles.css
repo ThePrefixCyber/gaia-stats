@@ -112,3 +112,4 @@ input[aria-invalid="true"] { border-color: #9f1239; }
 .chart-spinner { width: 48px; height: 48px; border: 5px solid #fff; border-top-color: #234c70; border-radius: 50%; box-shadow: 0 0 0 1px rgb(35 76 112 / 20%); animation: chart-spin .85s linear infinite; }
 @keyframes chart-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .chart-spinner { animation: none; } }
+#bga-label input[type="checkbox"] { width: auto; margin: 0 .3em 0 0; vertical-align: middle; }
