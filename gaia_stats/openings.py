@@ -19,7 +19,7 @@ SHIPS = frozenset(('twilight', 'rebellion', 'tfmars', 'eclipse'))
 TOKEN = re.compile(r'(?:fed[1-6]|gleens|ship-fed-[a-z]+)\Z')
 FACTION = re.compile(r'[a-z][a-z-]{0,39}\Z')
 ANNOTATION = re.compile(r'\((\d+)\s*(?:⇒|->)\s*(\d+)\)')
-ALLOWED = {'ruleset', 'player_count', 'faction', 'min_elo', 'lf_2p_4qic_mode'}
+ALLOWED = {'ruleset', 'player_count', 'faction', 'min_elo', 'lf_2p_4qic_mode', 'include_bga'}
 MAX_FALLBACK_GAMES = 512
 MAX_FALLBACK_BYTES = 64 * 1024 * 1024
 
