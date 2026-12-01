@@ -133,8 +133,9 @@ class Session:
             raise RuntimeError('BGA session expired; set BGA_USER and BGA_PASSWORD to re-login')
         self.token = None
         self._refresh_token()
-        status, headers, raw = http(LOGIN, data={'username': self.user, 'password': self.password,
-                                                'remember_me': 'true', 'request_token': self.token})
+        status, headers, raw = http(LOGIN, cookies=self._load() or None,
+                                    data={'username': self.user, 'password': self.password,
+                                          'remember_me': 'true', 'request_token': self.token})
         result = json.loads(raw.decode('utf-8', 'replace'))
         if result.get('status') != 1:
             raise RuntimeError('BGA login failed: ' + raw.decode('utf-8', 'replace')[:200])
@@ -155,7 +156,9 @@ class Session:
             self._absorb(headers)
             try:
                 result = json.loads(raw.decode('utf-8', 'replace'))
-                expired = str(result.get('status')) == '0' and result.get('code') == 806
+                text = str(result.get('error') or '')
+                expired = (str(result.get('status')) == '0' and
+                           (result.get('code') == 806 or 'logged into' in text or 'log in' in text))
             except Exception:
                 return raw
             if not expired:
@@ -336,10 +339,13 @@ def extract(log, meta, setup_html):
             prefix = a.get('prefix') or ''
             if 'Federation token' in log_text:
                 bump(seats[name]['vp'], 'federation-token', value)
-            elif prefix.startswith('Round bonus'):
-                bump(seats[name]['vp'], 'round-bonus', value)
-            elif prefix.startswith('Technology'):
-                bump(seats[name]['vp'], 'technology', value)
+            elif prefix.startswith(('Round bonus', 'Faction bonus', 'Technology')):
+                if prefix.startswith('Round bonus'):
+                    bump(seats[name]['vp'], 'round-bonus', value)
+                elif prefix.startswith('Technology'):
+                    bump(seats[name]['vp'], 'technology', value)
+                else:
+                    bump(seats[name]['vp'], 'income', value)
             elif prefix.startswith('Income'):
                 bump(seats[name]['vp'], 'income', value)
             elif not prefix:
@@ -355,7 +361,9 @@ def extract(log, meta, setup_html):
                 seats[name]['bid_vp'] = a['loss']
                 bump(seats[name]['vp'], 'auction', -a['loss'])
             continue
-        if 'Research:' in log_text and name in seats:
+        if 'Round bonus' in log_text and name in seats:
+            bump(seats[name]['vp'], 'round-bonus', value)
+        elif 'Research:' in log_text and name in seats:
             bump(seats[name]['vp'], 'research', value)
         elif 'Resources/power' in log_text and name in seats:
             bump(seats[name]['vp'], 'resources', value)
