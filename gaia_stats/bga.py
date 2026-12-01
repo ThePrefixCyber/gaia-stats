@@ -7,9 +7,10 @@ from threading import Lock
 from .chart_groups import STRUCTURE_ORDER
 from .openings import DIMENSIONS, SHIPS
 
-MAX_BYTES = 128 * 1024
-# Pilot scope is deliberately not an ongoing ingestion job.
-MAX_GAMES = 2
+MAX_BYTES = 4 * 1024 * 1024
+# Bulk extraction is the working mode; the two-game pilot scope was widened
+# after the automated extractor validated every ledger against official scores.
+MAX_GAMES = 400
 FACTIONS = frozenset('ambas baltaks bescods darkanians firaks geodens gleens hadsch-hallas itars ivits lantids moweyds nevlas space-giants taklons terrans tinkeroids xenos'.split())
 TABLE = re.compile(r'[1-9][0-9]{5,11}\Z')
 KEYS = frozenset('charging ship-entry round-bonus federation-token pass-booster pass-technology other technology final-1 final-2 research resources auction income'.split())
@@ -36,7 +37,7 @@ def normalize(payload):
     _require(isinstance(payload, dict) and set(payload) == {'schema_version', 'games'}
              and type(payload['schema_version']) is int and payload['schema_version'] == 1, 'Invalid BGA supplement schema')
     games = payload['games']
-    _require(isinstance(games, list) and 0 < len(games) <= MAX_GAMES, 'Expected one or two BGA games')
+    _require(isinstance(games, list) and 0 < len(games) <= MAX_GAMES, 'Too many BGA games in the supplement')
     ids = set()
     out = []
     for game in games:
