@@ -109,8 +109,10 @@ def cohort(dataset, filters):
     if filters.get('final_scoring') and filters.get('final_scoring') == filters.get('final_scoring2'):
         raise ValueError('Choose two distinct final scoring tiles')
     rows = select(dataset['rows'], filters)
+    round_filter = any(filters.get(f'round{i}') for i in range(1, 7))
     return [row for row in rows
-            if (not filters.get('final_scoring2') or filters['final_scoring2'] in row['final_scorings'])
+            if not (round_filter and row.get('source') == 'bga' and not row['round_scorings'])
+            and (not filters.get('final_scoring2') or filters['final_scoring2'] in row['final_scorings'])
             and all(not filters.get(slot) or row['technologies'].get(slot) == filters[slot]
                     for slot in ('adv-terra', 'adv-nav', 'adv-int', 'adv-gaia', 'adv-eco', 'adv-sci', 'adv-ext'))]
 
@@ -188,9 +190,13 @@ def statistics(rows, kind):
         for row in rows:
             if kind == 'round-scoring':
                 for index, tile in enumerate(row['round_scorings']):
+                    if not tile:
+                        continue
                     groups[(f'Round {index + 1}', tile)].append(row)
             else:
                 pair = tuple(sorted(row['final_scorings']))
+                if len(pair) != 2:  # Unmapped provider tiles are not a scoring setup.
+                    continue
                 groups[(pair, row['player_count'], row['faction'])].append(row)
         if kind == 'final-scoring':
             cells = [{'label': f"{count}p: {' + '.join(pair)} / {faction}",
@@ -306,6 +312,8 @@ def report(dataset, filters, *, finalize=True):
                 view.add_rounds(rows, cohort(dataset, round_reference_filters(filters)))
                 plots[kind].update(view.rounds())
     return {'ruleset': filters['ruleset'], 'filters': filters, **summary(rows),
+            **({'bga_games': len({r['game_id'] for r in rows if r.get('source') == 'bga'})}
+               if filters.get('include_bga') == '1' else {}),
             'record_ids': [f"{r['game_id']}:{r['faction']}" for r in rows] if len(rows)<=2000 else None,
             'cohort_hash': hashlib.sha256('\n'.join(sorted(f"{r['game_id']}:{r['faction']}" for r in rows)).encode()).hexdigest(),
             'missing_elo': sum(r['elo'] is None for r in rows),
@@ -349,10 +357,15 @@ def export(dataset, filters):
               'elo', 'layout', 'auction', 'faction_variant', 'lf_2p_4qic_effective',
               'round_scorings', 'final_scorings', 'owned_technologies', 'round_one_structures', 'vp_sources',
               'vp_sources_raw', 'vp_ledger_complete', 'scoring_vp')
+    with_bga = filters.get('include_bga') == '1'
+    if with_bga:
+        fields += ('source', 'score_before_bid')
     output = io.StringIO()
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
     for row in rows:
+        if with_bga and not row.get('source'):
+            row = {**row, 'source': 'bgs'}
         writer.writerow({key: json.dumps(row.get(key)) if isinstance(row.get(key), (dict, list))
                          else row.get(key) for key in fields})
     return output.getvalue().encode()
@@ -393,6 +406,8 @@ def response(dataset, path, filters):
                   for key in ('faction', 'layout', 'auction', 'faction_variant')}
         result.update({key: sorted({tile for r in rows if r['ruleset'] == version
                                     for tile in r[key]}) for key in ('round_scorings', 'final_scorings')})
+        if 'bga_available' in dataset:
+            result['bga_available'] = dataset['bga_available']
         result['advanced_technologies'] = sorted({tile for r in rows if r['ruleset'] == version
                                                   for slot, tile in r['technologies'].items()
                                                   if slot.startswith('adv-')})
