@@ -14,6 +14,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 import sqlite3
@@ -28,6 +29,7 @@ from .identifiers import valid_slug,url_segment
 
 ORIGIN = 'https://boardgamers.space'
 MAX_BODY = 64 * 1024 * 1024
+OBJECT_ID = re.compile(r'[0-9a-f]{24}\Z')
 
 
 def atomic_bytes(path, payload):
@@ -118,10 +120,13 @@ class ListingIdentifierError(ValueError):
 
 
 def listing_slug(entry):
-    """The live public listing uses _id; older saved envelopes used slug."""
-    if entry.get('slug') and entry.get('_id') and entry['slug'] != entry['_id']:
+    """Public slug is the persistent archive key, including after ID migration."""
+    slug, game_id = entry.get('slug'), entry.get('_id')
+    if any(value is not None and not valid_slug(value) for value in (slug, game_id)):
+        raise ListingIdentifierError('Invalid listing identifier',entry)
+    if slug and game_id and slug != game_id and not OBJECT_ID.fullmatch(game_id):
         raise ListingIdentifierError('Conflicting listing identifiers',entry)
-    slug = entry.get('_id') or entry.get('slug')
+    slug = slug or game_id
     if not valid_slug(slug):
         raise ListingIdentifierError('Invalid listing identifier',entry)
     return slug
@@ -131,7 +136,7 @@ def listing_cursor(entry):
     """Deployed BGS ended-list contract: endedAt + _id, never lastMove."""
     if not isinstance(entry, dict) or not entry.get('_id') or 'endedAt' not in entry:
         raise ValueError('Cursor listing requires _id and endedAt (explicit null allowed)')
-    slug = listing_slug(entry)
+    listing_slug(entry)
     at = entry['endedAt']
     if at is not None:
         if not isinstance(at, str) or len(at) > 40:
@@ -141,7 +146,7 @@ def listing_cursor(entry):
             if stamp.tzinfo is None:raise ValueError('Timestamp must include timezone')
         except ValueError as error:
             raise ValueError('Invalid endedAt cursor timestamp') from error
-    return json.dumps({'status':'ended','at':at,'id':slug},separators=(',',':'))
+    return json.dumps({'status':'ended','at':at,'id':entry['_id']},separators=(',',':'))
 
 
 def validate_cursor(token):
@@ -213,7 +218,9 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
             db.execute('''CREATE TABLE IF NOT EXISTS exports (
                 mode TEXT, slug TEXT, status TEXT, attempts INTEGER DEFAULT 0,
                 retry_at REAL DEFAULT 0, reason TEXT, source_url TEXT, fetched_at TEXT,
-                sha256 TEXT, PRIMARY KEY(mode,slug))''')
+                sha256 TEXT, export_id TEXT, PRIMARY KEY(mode,slug))''')
+            if not any(column[1] == 'export_id' for column in db.execute('PRAGMA table_info(exports)')):
+                db.execute('ALTER TABLE exports ADD COLUMN export_id TEXT')
             db.execute('CREATE TABLE IF NOT EXISTS events (mode TEXT, recorded_at REAL, reason TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS cooldowns (host TEXT PRIMARY KEY, retry_at REAL)')
             summary = dict(mode=mode, pages=0, queued=0, accepted=0, rejected=0, retry=0, skipped=0, listing_error=None)
@@ -255,8 +262,10 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
                             except ListingIdentifierError as error:
                                 error.evidence['page_index']=index
                                 raise
-                        ids=[listing_slug(entry) for entry in entries]
-                        if len(set(ids))!=len(ids) or (after and json.loads(after)['id'] in ids):
+                        ids=[entry['_id'] for entry in entries]
+                        slugs=[listing_slug(entry) for entry in entries]
+                        if (len(set(ids))!=len(ids) or len(set(slugs))!=len(slugs)
+                                or (after and json.loads(after)['id'] in ids)):
                             raise ValueError('Cursor page duplicates an identity or repeats its boundary')
                         complete=int(len(entries)<=page_size)
                         entries=entries[:page_size]
@@ -294,9 +303,14 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
                     if mode=='base' and explicitly_lost_fleet(entry):
                         summary['skipped']+=record_listing_skip(root,db,slug,entry,url,now())
                         continue
-                    result = db.execute('INSERT OR IGNORE INTO exports(mode,slug,status) VALUES (?,?,?)',
-                                        (mode, slug, 'pending'))
+                    game_id = entry.get('_id')
+                    export_id = game_id if game_id != slug else None
+                    result = db.execute('INSERT OR IGNORE INTO exports(mode,slug,status,export_id) VALUES (?,?,?,?)',
+                                        (mode, slug, 'pending', export_id))
                     summary['queued'] += result.rowcount
+                    if export_id is not None and not result.rowcount:
+                        db.execute("""UPDATE exports SET export_id=? WHERE mode=? AND slug=?
+                                      AND status IN ('pending','retry')""", (export_id, mode, slug))
                 offset += len(entries)
                 if pagination=='offset':complete = int(len(entries) < page_size)
                 if not head_only and pagination=='offset':
@@ -325,11 +339,11 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
             if head_only:
                 scope = ' AND slug IN (' + ','.join('?' for _ in seen_in_scan) + ')' if seen_in_scan else ' AND 0'
                 parameters.extend(seen_in_scan)
-            queue = db.execute("SELECT slug,attempts FROM exports WHERE mode=? "
+            queue = db.execute("SELECT slug,attempts,export_id FROM exports WHERE mode=? "
                 "AND status IN ('pending','retry') AND retry_at<=?" + scope + ' ORDER BY rowid LIMIT ?',
                 parameters + [0 if blocked else max_downloads]).fetchall()
-            for slug, attempts in queue:
-                url = ORIGIN + '/api/gameplay/' + url_segment(slug)
+            for slug, attempts, export_id in queue:
+                url = ORIGIN + '/api/gameplay/' + url_segment(export_id or slug)
                 fetched_at = datetime.datetime.fromtimestamp(now(), datetime.timezone.utc).isoformat()
                 digest = None
                 rate_until = 0
@@ -343,6 +357,8 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
                                  'requested_mode': mode, 'slug': slug})
                     if not isinstance(payload, dict) or payload.get('slug') != slug:
                         raise ValueError('Export slug does not match listing')
+                    if export_id is not None and payload.get('_id') != export_id:
+                        raise ValueError('Export ID does not match listing')
                     rows = normalize(payload)
                     if len(rows) not in (2, 3, 4):
                         raise ValueError('Unsupported player count')

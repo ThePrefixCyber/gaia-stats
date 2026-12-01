@@ -45,6 +45,46 @@ class CursorArchiveTests(unittest.TestCase):
     def collect(self,client,mode='base',**kwargs):
         return collect(self.root,mode,client=client,pagination='cursor',page_size=2,**kwargs)
 
+    def test_split_ids_preserve_archived_slug_and_resume_with_database_id(self):
+        mode = 'lost-fleet'
+        old = CursorClient(['Archived', 'Pending'])
+        self.collect(old, mode, max_pages=1, max_downloads=1)
+        raw = (self.root / mode / 'raw/Archived.json').read_bytes()
+        # Model the actual pre-upgrade archive schema without rewriting any rows.
+        with sqlite3.connect(self.root / 'archive.sqlite3') as db:
+            db.execute('ALTER TABLE exports DROP COLUMN export_id')
+        ids = ['6b0e1397cd539b39f5535313', '6b0ded1ccd539b39f55351cc']
+        client = CursorClient(['Archived', 'Pending', 'Legacy-new'])
+        for entry, object_id in zip(client.entries, ids):
+            slug = entry['_id']
+            entry.update(_id=object_id, slug=slug)
+            client.games[object_id] = dict(client.games.pop(slug), _id=object_id)
+
+        first = self.collect(client, mode, max_pages=1, max_downloads=0)
+        self.assertEqual(first['queued'], 0)
+        self.assertEqual(json.loads(first['cursor_checkpoint'][0])['id'], ids[1])
+        # A later invocation must retain the export ID for Pending off-page.
+        final = self.collect(client, mode, max_pages=1, max_downloads=2)
+        self.assertIsNone(final['listing_error'])
+        self.assertEqual(client.exports, [ids[1], 'Legacy-new'])
+        self.assertEqual(final['totals'], {'accepted': 3})
+        self.assertEqual((self.root / mode / 'raw/Archived.json').read_bytes(), raw)
+        rows = json.loads((self.root / mode / 'rows/Pending.json').read_text())['rows']
+        self.assertEqual({row['game_id'] for row in rows}, {'Pending'})
+        repeat = self.collect(client, mode, max_pages=2, max_downloads=2)
+        self.assertEqual(repeat['queued'], 0)
+        self.assertEqual(client.exports, [ids[1], 'Legacy-new'])
+
+    def test_split_ids_do_not_relax_export_identity_checks(self):
+        mode = 'lost-fleet'
+        object_id = '6b0e1397cd539b39f5535313'
+        client = CursorClient(['Expected'])
+        client.entries[0].update(_id=object_id, slug='Expected')
+        client.games[object_id] = dict(game('Expected'), _id='6b0ded1ccd539b39f55351cc')
+        result = self.collect(client, mode, max_pages=1, max_downloads=1)
+        self.assertEqual(result['totals'], {'rejected': 1})
+        self.assertFalse((self.root / mode / 'rows/Expected.json').exists())
+
     def test_migration_preserves_offset_and_queue_lookahead_restart_both_modes(self):
         for mode in ('base','lost-fleet'):
             old_complete=int(mode=='lost-fleet')
@@ -127,6 +167,8 @@ class CursorArchiveTests(unittest.TestCase):
 
     def test_invalid_rows_and_lookahead_fail_before_any_advancement(self):
         for bad in ({'_id':'B'}, {'_id':'B','endedAt':'bad'}, {'endedAt':None},
+                    {'_id':'Unexpected','slug':'C','endedAt':None},
+                    {'_id':'6b0e1397cd539b39f5535313','slug':'../C','endedAt':None},
                     {'_id':'../B','endedAt':None},{'_id':'B','endedAt':1}):
             client=CursorClient(['A','B','C']);client.entries[2]=bad
             result=self.collect(client,max_pages=1,max_downloads=0)
