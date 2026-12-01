@@ -24,7 +24,7 @@ const html = readFileSync('web/cohort/index.html', 'utf8');
 const script = readFileSync('web/cohort/app.js', 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-async function harness({plotly=true, controlled=false, controlledCatalog=false, memories={}, url='http://localhost/?ruleset=base', rememberedMode=null}={}) {
+async function harness({plotly=true, controlled=false, controlledCatalog=false, memories={}, url='http://localhost/?ruleset=base', rememberedMode=null, bgaAvailable=false}={}) {
   const dom = new JSDOM(html, {url, runScripts:'outside-only'});
   const w=dom.window, requests=[], pending=[], catalogs=[], draws=[], purges=[];
   w.sessionStorage.setItem('gaia-cohort-filters',JSON.stringify(memories));
@@ -40,8 +40,8 @@ async function harness({plotly=true, controlled=false, controlledCatalog=false, 
     const mode=q.ruleset||'lost-fleet', fixture=fixtures[mode];
     const isStats=u.pathname.endsWith('/stats');
     if(isStats)requests.push(q);
-    let data=isStats?structuredClone(q.plot==='final-scoring'&&q.faction==='firaks'?fixture.faction_scoring:fixture.stats[q.min_elo||'']):fixture.catalog;
-    if(isStats){data.filters=q;data.plots={[q.plot]:data.plots[q.plot]};}
+    let data=isStats?structuredClone(q.plot==='final-scoring'&&q.faction==='firaks'?fixture.faction_scoring:fixture.stats[q.min_elo||'']):{...fixture.catalog,bga_available:mode==='lost-fleet'&&bgaAvailable};
+    if(isStats){if(q.include_bga)data.bga_games=2;data.filters=q;data.plots={[q.plot]:data.plots[q.plot]};}
     const entry={q,signal,isStats,resolve:null};
     return new Promise((resolve,reject)=>{
       entry.resolve=()=>resolve({ok:!failures,json:async()=>failures?{error:'Temporary failure'}:data});
@@ -671,5 +671,37 @@ test('Round 1 score caption is centered under icons only when it fits', async()=
     render();
     assert.equal(score().textContent,'0.0 VP');
     h.w.GaiaOpeningIcons.clear(chart);
+  }finally{h.close();}
+});
+
+test('BGA is off by default and follows chart, CSV and Explorer filters', async()=>{
+  const h=await harness({url:'http://localhost/?ruleset=lost-fleet',bgaAvailable:true});
+  try{
+    const check=h.w.document.querySelector('[name=include_bga]');
+    assert.equal(check.checked,false);
+    assert.equal(check.disabled,false);
+    assert.equal(h.requests.at(-1).include_bga,undefined);
+    check.click();await tick();await tick();
+    assert.equal(h.requests.at(-1).include_bga,'1');
+    assert.match(h.get('csv').href,/include_bga=1/);
+    assert.match(h.get('opening-explorer').href,/include_bga=1/);
+    assert.match(h.get('status').textContent,/2 BGA games/);
+    const elo=h.w.document.querySelector('[name=min_elo]');
+    elo.value='200';elo.dispatchEvent(new h.w.Event('input'));
+    assert.equal(check.disabled,true);
+    await h.apply();assert.equal(h.requests.at(-1).include_bga,undefined);
+    await h.select('mode','base');
+    assert.equal(h.get('bga-label').hidden,true);
+    assert.equal(h.requests.at(-1).include_bga,undefined);
+  }finally{h.close();}
+});
+
+test('BGA control cannot opt into an unconfigured public dataset',async()=>{
+  const h=await harness({url:'http://localhost/?ruleset=lost-fleet&include_bga=1'});
+  try{
+    const check=h.w.document.querySelector('[name=include_bga]');
+    assert.equal(h.get('bga-label').hidden,false);
+    assert.equal(check.disabled,true);
+    assert.equal(h.requests.at(-1).include_bga,undefined);
   }finally{h.close();}
 });
