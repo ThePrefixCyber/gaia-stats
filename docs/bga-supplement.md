@@ -1,6 +1,6 @@
 # Board Game Arena opt-in pilot
 
-This is a manually supplied supplement, not a crawler or refresh source. Only two completed, four-player, six-round Lost Fleet games are in scope. Board Gamers Space, Classic, health counts and normal refreshes remain unchanged. No actual BGA exports or account data are in this repository.
+This is an explicitly supplied supplement, not a crawler or refresh source: the site never fetches Board Game Arena on its own. Four-player, six-round Lost Fleet games extracted by `tools/bga_lost_fleet_extract.py` (see `docs/bga-extraction.md`) are in scope, each with a ledger reconciled to the official final score. Board Gamers Space, Classic, health counts and normal refreshes remain unchanged. No actual BGA exports or account data are in this repository.
 
 ## Validate locally
 
