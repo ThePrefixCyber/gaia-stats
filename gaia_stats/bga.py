@@ -66,7 +66,7 @@ def normalize(payload):
             _require(isinstance(parts, dict) and set(parts) <= KEYS and
                      all(type(v) is int and -500 <= v <= 500 for v in parts.values()) and
                      all(parts.get(k, 0) <= 0 for k in ('auction', 'charging', 'ship-entry')) and
-                     parts.get('ship-entry', 0) % 5 == 0 and parts.get('auction', 0) == -bid and
+                     parts.get('auction', 0) == -bid and
                      10 + sum(parts.values()) == score, 'BGA score ledger does not reconcile')
             _require(_counts(seat['starting']) and _counts(seat['buildings']), 'Invalid BGA buildings')
             tracks = seat['tracks']

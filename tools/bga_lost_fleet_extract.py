@@ -317,6 +317,20 @@ def extract(log, meta, setup_html):
             continue
         name = a.get('player_name')
         log_text = n.get('log') or ''
+        if 'All players receive' in log_text and 'at least 10 VP' in log_text:
+            # Auction compensation granted to every seat at setup.
+            for seat in seats.values():
+                bump(seat['vp'], 'income', a.get('vp') or 0)
+            continue
+        if 'wins the auction' in log_text:
+            if 'when the game ends' in log_text:
+                continue  # the end-of-game settlement event carries the deduction
+            if name in seats and (a.get('vp') or 0) > 0:
+                if seats[name]['bid_vp']:
+                    raise ValueError('duplicate auction settlement for ' + name)
+                seats[name]['bid_vp'] = a['vp']
+                bump(seats[name]['vp'], 'auction', -a['vp'])
+            continue
         if name not in seats and n.get('type') != 'notifyScore':
             continue
         if 'to explore [SHIP' in log_text and name in seats:
@@ -358,6 +372,8 @@ def extract(log, meta, setup_html):
         value = a.get('vp') or 0
         if 'Faction bids' in log_text:
             if name in seats and (a.get('loss') or 0) > 0:
+                if seats[name]['bid_vp'] and seats[name]['vp'].get('auction') == -seats[name]['bid_vp']:
+                    raise ValueError('duplicate auction settlement for ' + name)
                 seats[name]['bid_vp'] = a['loss']
                 bump(seats[name]['vp'], 'auction', -a['loss'])
             continue
@@ -380,6 +396,8 @@ def extract(log, meta, setup_html):
         seat['ships'] = sorted(replay[name]['ships'])
         seat['starting'] = [replay[name]['start'][i] for i in range(6)]
         player = next(p for p in meta['players'] if p['playerName'] == name)
+        if int(player.get('factionCost') or 0) != seat['bid_vp']:
+            raise ValueError(seat['faction'] + ' auction bid does not match the official faction cost')
         seat['tracks'] = list(player['researchData']['research'][0])
         total = 10 + sum(seat['vp'].values())
         if total != seat['final_vp']:
