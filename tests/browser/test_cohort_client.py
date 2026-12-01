@@ -286,6 +286,56 @@ class CohortBrowserTests(unittest.TestCase):
         self.page.locator('#chart').screenshot(path='/tmp/gaia-integrated-treemap.png')
 
 
+    def test_round_one_piece_icons_follow_faction_mobile_and_drilldown(self):
+        seed = next(row for row in self.dataset['rows'] if row['ruleset'] == 'lost-fleet')
+        # A deterministic chart with both Academy variants, a multi-mine tile,
+        # and enough observations to give every piece room on a phone.
+        self.dataset = {**self.dataset, 'rows': [
+            {**seed, 'game_id': f'opening-{i}-{faction}', 'player_count': 4,
+             'faction': faction, 'round_one_structures': structures}
+            for faction in ('terrans', 'baltaks', 'itars')
+            for i, structures in enumerate((
+                {'m': 3, 'ts': 1, 'lab': 1, 'PI': 1},
+                {'m': 2, 'ac1': 1}, {'m': 3, 'ac2': 1}))
+        ]}
+        self.open()
+        self.select_plot('round-one-structures')
+        chart = self.page.locator('#chart')
+        icons = chart.locator('.opening-structure-icons')
+        icons.first.wait_for()
+        self.assertEqual(icons.count(), 3)
+        self.assertEqual(icons.first.get_attribute('data-piece-color'), '#f8fff5')
+        self.assertEqual(set(icons.locator('[data-resource]').evaluate_all(
+            "nodes => nodes.map(n => n.dataset.resource)")), {'knowledge', 'qic', 'credit'})
+        self.assertEqual(chart.locator('g.slice:has(> .opening-structure-icons) > g.slicetext:visible').count(), 0)
+        self.assertTrue(chart.get_by_text('Round 1 structures', exact=True).first.is_visible())
+        self.assertTrue(icons.get_by_text('×3', exact=True).first.is_visible())
+        self.page.set_viewport_size({'width': 390, 'height': 844})
+        self.page.wait_for_function("document.querySelector('#chart').layout.width < 400")
+        self.page.select_option('[name=faction]', 'baltaks')
+        self.ready()
+        icons.first.wait_for()
+        self.assertEqual(icons.first.get_attribute('data-piece-color'), '#ff9500')
+        self.assertEqual(icons.locator('[data-resource=qic]').count(), 0)
+        self.assertEqual(icons.locator('[data-resource=credit]').count(), 1)
+        credit = icons.locator('[data-resource=credit]').first
+        credit.scroll_into_view_if_needed()
+        # Click the Academy 2 leaf itself through the non-interactive image.
+        bounds = credit.bounding_box()
+        self.page.mouse.move(bounds['x'] + bounds['width']/2, bounds['y'] + bounds['height']/2)
+        self.page.wait_for_function("document.querySelector('#chart .hovertext')?.textContent.includes('credit academy')", timeout=5000)
+        self.page.mouse.click(bounds['x'] + bounds['width']/2, bounds['y'] + bounds['height']/2)
+        self.page.wait_for_function("""document.querySelectorAll(
+            '#chart .opening-structure-icons:not([visibility=hidden])').length === 1""")
+        self.assertEqual(icons.locator('[data-resource=credit]').count(), 1)
+        self.page.locator('#chart-focus').click()
+        self.assertTrue(credit.is_visible())
+        screenshot = os.environ.get('OPENING_ICON_SCREENSHOT')
+        if screenshot:
+            chart.screenshot(path=screenshot)
+        self.select_plot('advanced-tech-score')
+        self.assertEqual(icons.count(), 0)
+
     def assert_readable_surfaces(self):
         # Native options, hidden details, chart SVG text and accessible labels all
         # count as display text. Form values and raw Plotly keys intentionally do not.

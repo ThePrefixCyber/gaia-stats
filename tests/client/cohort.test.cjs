@@ -54,6 +54,7 @@ async function harness({plotly=true, controlled=false, controlledCatalog=false, 
   w.eval(readFileSync('web/cohort/tile-labels.js','utf8').replace('__TILE_REGISTRY__',readFileSync('web/cohort/tile-labels.json','utf8')));
   w.eval(readFileSync('web/cohort/tables.js','utf8'));
   w.eval(readFileSync('web/cohort/basic-tech.js','utf8'));
+  w.eval(readFileSync('web/cohort/opening-icons.js','utf8'));
   w.eval(script+'\nwindow.testClient={getResult:()=>result,openingTree,getSize:()=>responses.size,expire:()=>{for(const entry of responses.values())entry.time-=RESPONSE_TTL+1;}};');
   await tick();await tick();
   const get=id=>w.document.getElementById(id);
@@ -595,4 +596,44 @@ test('front page omits source-slot scoring summaries but retains both detailed s
    assert.match(h.get('csv').href,new RegExp('plot='+kind));
   }
  }finally{h.close();}
+});
+
+test('Round 1 replaces raw leaf captions and renders faction-colored pieces and academy variants', async()=>{
+  const h=await harness();
+  try{
+    await h.select('plot','round-one-structures');
+    const trace=h.draws.at(-1)[0], leaf=trace.ids.findIndex(id=>id.startsWith('opening-leaf/'));
+    assert.match(trace.labels[leaf],/mine|institute|academy|station|lab/);
+    assert.doesNotMatch(trace.labels[leaf],/_/);
+    const {w}=h,ns='http://www.w3.org/2000/svg',chart=h.get('chart');
+    const mock=w.document.createElementNS(ns,'svg');
+    mock.innerHTML='<g class="treemaplayer"><g class="slice"><path class="surface"/><g class="slicetext"/></g></g>';
+    const slice=mock.querySelector('.slice');
+    slice.__data__={data:{data:{id:'test-leaf'}}};
+    slice.querySelector('.surface').getBBox=()=>({x:10,y:20,width:210,height:120});
+    chart.append(mock);
+    const nodes=[{id:'test-leaf',structures:{m:3,ts:0,lab:1,PI:0,ac1:1,ac2:1}}];
+    for(const [faction,color,resources] of [
+      [null,'#f8fff5',['knowledge','qic','credit']],
+      ['itars','#f8fff5',['knowledge','qic']],
+      ['baltaks','#ff9500',['knowledge','credit']],
+      ['terrans','#2080f0',['knowledge','qic']],
+      ['darkanians','#ff66b3',['knowledge','qic']],
+      ['space-giants','#30d5c8',['knowledge','qic']]
+    ]){
+      w.GaiaOpeningIcons.render(chart,nodes,faction);
+      const group=slice.querySelector('.opening-structure-icons');
+      assert.equal(group.getAttribute('data-piece-color'),color);
+      const rgb=[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)).join(',');
+      assert.ok(decodeURIComponent(group.querySelector('image').getAttribute('href')).includes('rgb('+rgb+')'));
+      assert.deepEqual([...group.querySelectorAll('[data-building]')].map(e=>e.getAttribute('data-building')),['m','lab','ac1','ac2']);
+      assert.deepEqual([...group.querySelectorAll('[data-resource]')].map(e=>e.getAttribute('data-resource')),resources);
+      assert.equal(group.textContent,'×3');
+      assert.equal(group.getAttribute('pointer-events'),'none');
+      assert.equal(slice.querySelector('.slicetext').getAttribute('visibility'),'hidden');
+      assert.equal(slice.querySelectorAll('.opening-structure-icons').length,1);
+    }
+    w.GaiaOpeningIcons.clear(chart);
+    assert.equal(slice.querySelector('.opening-structure-icons'),null);
+  }finally{h.close();}
 });

@@ -111,13 +111,16 @@ function scoringView(kind){
 el('scoring-view').addEventListener('change',()=>{scoringModes[el('plot').value]=el('scoring-view').value;draw();});
 function draw(){if(!result)return;const kind=el('plot').value,p=result.plots[kind];if(!p)return;const view=scoringView(kind),relative=view==='relative',frequency=kind==='advanced-tech-frequency',byPosition=el('frequency-view').value==='position';
 el('frequency-view-label').hidden=!frequency;
+const chart=el('chart'),openingIcons=window.GaiaOpeningIcons;
+if(kind!=='round-one-structures')openingIcons?.clear(chart);
 const cells=relative&&kind==='point-sources'?(p.rank_cells||[]):relative&&kind==='round-scoring'?(p.comparison_cells||[]):frequency&&!byPosition?(p.tile_cells??p.cells):p.cells;
 el('note').textContent=p.note+` ${p.unavailable_records} records unavailable for this metric.`;
 if(kind==='point-sources'&&relative)el('note').textContent=p.share_note+` ${p.invalid_share_denominators} observations excluded for nonpositive or unknown score.`;
 if(kind==='round-scoring')el('note').textContent=relative?p.round_note:'Raw selected-cohort averages. When every player in each game is included, pooled win rates are fixed by player count. Elo and other player filters can omit seats; these rates do not estimate setup advantage. '+p.note;
 const columns=kind==='point-sources'?['label',...(relative?['player_count','rank']:[]),'samples','median','q1','q3']:kind==='basic-tech-frequency'?['label','samples','available','setup_samples','unknown_ownership','frequency','mean_score','mean_rank']:kind.startsWith('basic-tech-')?['label','samples','games','mean_score','mean_rank']:kind.includes('tech-')?['label','samples','available','frequency','mean_score','mean_rank']:(kind==='round-scoring'||kind==='final-scoring')?['label','games','samples','score_samples','mean_score',...(kind==='round-scoring'&&relative?[]:['mean_final_score']),'win_share',...(kind==='final-scoring'?['score_baseline','score_baseline_samples','score_difference','win_baseline','win_baseline_samples','win_difference']:kind==='round-scoring'&&relative?['win_baseline','win_baseline_samples','win_difference']:[])]:['label','samples','mean_score','mean_rank','win_share'];table(el('metrics'),cells,columns,{kind,labels:{mean_score:p.value_label,...(kind==='point-sources'&&relative?{median:'Median score share (%)',q1:'Lower quartile (%)',q3:'Upper quartile (%)',rank:'Competition rank',player_count:'Players'}:{})}});
-if(!cells.length){if(window.Plotly)Plotly.purge(el('chart'));el('chart').textContent=(kind==='round-scoring'&&relative&&p.round_selection_required==='faction')?'Choose a faction above to compare round-scoring win differences. Raw observed averages remain available in Scoring view.':p.selection_required==='faction'?'Choose a faction above to compare final-scoring tile pairs. Pooling all players produces fixed prize-pool averages.':'No observations available for this selection.';return;}
+if(!cells.length){openingIcons?.clear(chart);if(window.Plotly)Plotly.purge(el('chart'));el('chart').textContent=(kind==='round-scoring'&&relative&&p.round_selection_required==='faction')?'Choose a faction above to compare round-scoring win differences. Raw observed averages remain available in Scoring view.':p.selection_required==='faction'?'Choose a faction above to compare final-scoring tile pairs. Pooling all players produces fixed prize-pool averages.':'No observations available for this selection.';return;}
 const viewportWidth=Math.max(320,el('chart-frame').clientWidth||window.innerWidth-32),viewportHeight=document.body?.classList.contains('chart-focus')?Math.max(320,el('chart-frame').clientHeight):Math.max(480,window.innerHeight-125);
+let openingNodes;
 let traces=[],layout={margin:{b:180,t:40},title:names[kind],yaxis:{title:p.value_label,automargin:true},xaxis:{automargin:true},showlegend:true};
 if(kind.startsWith('basic-tech-')){({traces,layout}=GaiaBasicTech.build(kind,cells,result,viewportWidth,viewportHeight));}
 else if(kind==='point-sources'){
@@ -165,8 +168,9 @@ else if(kind.endsWith('frequency')){
 else if(kind==='round-one-structures'){
  const rootLabel=result.filters.faction?'Round 1: '+result.filters.faction:'Round 1 structures';
  const nodes=openingTree(cells,rootLabel),scoreStyle=treemapScoreStyle(nodes.map(c=>c.mean_score));
- el('note').textContent+=' '+scoreStyle.note+' Nested as overall → structure class → exact counts (mines, TS, lab, PI, academy 1, academy 2). Click a branch to inspect it. Parent scores are sample-weighted.';
- traces=[{type:'treemap',ids:nodes.map(c=>c.id),labels:nodes.map(c=>c.label),parents:nodes.map(c=>c.parent),
+ openingNodes=nodes;
+ el('note').textContent+=' '+scoreStyle.note+' Nested as overall → structure class → exact counts (mines, TS, lab, PI, academy 1, academy 2). Click a branch to inspect it. Parent scores are sample-weighted. Academy badges: blue = knowledge, green = QIC action, yellow = credit action (Bal T’aks). The all-factions view shows both possible Academy 2 rewards.';
+ traces=[{type:'treemap',ids:nodes.map(c=>c.id),labels:nodes.map(c=>c.structures&&openingIcons?openingIcons.caption(c.structures,result.filters.faction):c.label),parents:nodes.map(c=>c.parent),
   values:nodes.map(c=>c.samples),branchvalues:'total',marker:scoreStyle.marker,
   hovertext:nodes.map(c=>`Player observations=${c.samples}; mean net VP=${c.mean_score==null?'Unavailable':c.mean_score.toFixed(2)}<br>Mean pregame Elo=${c.mean_elo==null?'Unavailable':c.mean_elo.toFixed(2)} (rated n=${c.mean_elo_n})`),
   hovertemplate:'%{label}<br>%{hovertext}<extra></extra>'}];
@@ -179,7 +183,9 @@ if(window.Plotly){
  // react preserves Plotly's DOM and listeners instead of tearing down every view.
  if(!el('chart').data)el('chart').replaceChildren();
  const rendered=result,current=generation;
- return Plotly.react(el('chart'),traces,layout,{responsive:true,displaylogo:false}).catch(()=>{if(result!==rendered||current!==generation)return;Plotly.purge(el('chart'));el('chart').textContent='Chart unavailable; exact observations are available in the table.';});
+ return Plotly.react(chart,traces,layout,{responsive:true,displaylogo:false}).then(()=>{
+  if(openingNodes&&result===rendered&&current===generation&&el('plot').value===kind)openingIcons?.render(chart,openingNodes,rendered.filters.faction);
+ }).catch(()=>{if(result!==rendered||current!==generation)return;openingIcons?.clear(chart);Plotly.purge(chart);el('chart').textContent='Chart unavailable; exact observations are available in the table.';});
 }else el('chart').textContent=plotlyFailed?'Plot library unavailable; exact observations are available in the table.':'Loading chart library… Exact observations are already available in the table.';
 }
 function renderResult(data,q){
@@ -221,6 +227,7 @@ async function update({refresh=false}={}){
   await renderResult(data,q);
  }catch(error){
   if(current!==generation||error.name==='AbortError')return;
+  window.GaiaOpeningIcons?.clear(el('chart'));
   result=null;comparisonSignature=null;el('status').textContent=error.message;
   for(const id of ['comparison','tech-comparison','metrics'])el(id).replaceChildren();
   if(window.Plotly)Plotly.purge(el('chart'));el('chart').textContent='Unavailable';el('csv').removeAttribute('href');
@@ -234,6 +241,7 @@ el('frequency-view').onchange=()=>{save();draw();};
 // half-loaded or disabled fields under a newly selected mode.
 el('mode').onchange=()=>{save();try{sessionStorage.setItem('gaia-cohort-mode',el('mode').value);}catch{}loadMode();};
 async function loadMode(){
+ window.GaiaOpeningIcons?.clear(el('chart'));
  cancelRequest();responses.clear();cachedCohort=null;comparisonSignature=null;loadedMode=null;
  form.querySelector('fieldset').disabled=true;form.elements.faction.disabled=true;el('plot').disabled=true;setChartLoading(true,'Loading game mode…');
  requestController=new AbortController();const signal=requestController.signal;

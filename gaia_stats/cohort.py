@@ -358,6 +358,7 @@ def response(dataset, path, filters):
         registry = json.loads((root / 'tile-labels.json').read_text())
         return script.replace('__TILE_REGISTRY__', json.dumps(registry)).encode(), 'application/javascript'
     assets = {'/cohort/basic-tech.js': ('basic-tech.js', 'application/javascript'),
+              '/cohort/opening-icons.js': ('opening-icons.js', 'application/javascript'),
               '/cohort/app.js': ('app.js', 'application/javascript'),
               '/cohort/tables.js': ('tables.js', 'application/javascript'),
               '/cohort/styles.css': ('styles.css', 'text/css; charset=utf-8')}
