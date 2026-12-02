@@ -5,7 +5,7 @@
 <p class="notice" id="scope">Loading dataset scope…</p>
 <form id="filters"><fieldset><legend>Game filters</legend>
 <label>Players<select name="player_count"><option value="4" selected>4</option><option value="3">3</option><option value="2">2</option><option value="">Any</option></select></label>
-<label id="bga-label" hidden><span><input name="include_bga" type="checkbox" value="1" disabled> Include BGA games</span><small id="bga-help">Four-player Lost Fleet only.</small></label>
+<label id="bga-label" hidden><span><input name="include_bga" type="checkbox" value="1" disabled> Include BGA games</span><small id="bga-help">Two- to four-player Lost Fleet games only.</small></label>
 <label>Pregame player Elo minimum<input name="min_elo" type="text" inputmode="numeric" pattern="0*[1-9][0-9]*" placeholder="Any (including missing)" aria-describedby="elo-help elo-error"><small id="elo-help">Leave blank or enter a positive whole number.</small><small id="elo-error" role="alert" hidden>Enter a positive whole-number Elo, or leave this field empty.</small></label>
 <label hidden>2-player 4-QIC → tech variant<select name="lf_2p_4qic_mode" disabled><option value="standard-only">Standard only (default)</option><option value="include-both">Both</option><option value="variant-only">Variant only</option></select></label>
 <label hidden>Layout<select name="layout" disabled><option value="">All</option></select></label>

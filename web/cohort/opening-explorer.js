@@ -101,7 +101,7 @@ function syncVariant(){
  const visible=form.elements.ruleset.value==='lost-fleet'&&['','2'].includes(form.elements.player_count.value);
  field.disabled=!visible;$('variant-label').hidden=!visible;
 }
-function syncBga(){const field=form.elements.include_bga;if(!field)return;const lf=form.elements.ruleset.value==='lost-fleet',eligible=['','4'].includes(form.elements.player_count.value)&&!form.elements.min_elo.value&&form.elements.lf_2p_4qic_mode.value!=='variant-only';$('bga-label').hidden=!lf;field.disabled=!lf||!eligible||!bgaAvailable;$('bga-help').textContent=!bgaAvailable?'No BGA games are published.':!eligible?'Choose four players or Any, with no Elo cutoff or 2-player-only variant.':'Four-player Lost Fleet games from Board Game Arena. BGA Elo is not used.';}
+function syncBga(){const field=form.elements.include_bga;if(!field)return;const lf=form.elements.ruleset.value==='lost-fleet',eligible=['','2','3','4'].includes(form.elements.player_count.value)&&!form.elements.min_elo.value&&form.elements.lf_2p_4qic_mode.value!=='variant-only';$('bga-label').hidden=!lf;field.disabled=!lf||!eligible||!bgaAvailable;$('bga-help').textContent=!bgaAvailable?'No BGA games are published.':!eligible?'Choose two to four players or Any, with no Elo cutoff or 2-player-only variant.':'Lost Fleet games from Board Game Arena. BGA Elo is not used.';}
 function query(){
  syncVariant();syncBga();
  const q=new URLSearchParams();

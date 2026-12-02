@@ -20,7 +20,7 @@ def opted_in(filters):
     return (filters.get('include_bga') == '1' and
             filters.get('ruleset', 'lost-fleet') == 'lost-fleet' and
             not filters.get('min_elo') and
-            filters.get('player_count') in (None, '', '4'))
+            filters.get('player_count') in (None, '', '2', '3', '4'))
 
 
 def _require(ok, reason):
@@ -49,7 +49,8 @@ def normalize(payload):
         _require(game['ruleset'] == 'lost-fleet' and game['finished'] is True and type(game['rounds']) is int
                  and game['rounds'] == 6, 'Only finished six-round Lost Fleet games are supported')
         seats = game['seats']
-        _require(isinstance(seats, list) and len(seats) == 4, 'BGA pilot requires four seats')
+        _require(isinstance(seats, list) and len(seats) in (2, 3, 4),
+                 'BGA supplement requires two to four seats')
         factions = set()
         for seat in seats:
             _require(isinstance(seat, dict) and set(seat) == {
@@ -88,7 +89,8 @@ def normalize(payload):
                 if not seat[field]:
                     profile[dim] = []
             out.append({
-                'source': 'bga', 'game_id': 'bga:' + table, 'ruleset': 'lost-fleet', 'player_count': 4,
+                'source': 'bga', 'game_id': 'bga:' + table, 'ruleset': 'lost-fleet',
+                'player_count': len(seats),
                 'faction': faction, 'opponents': sorted(factions - {faction}),
                 'score': score, 'score_before_bid': score + bid, 'bid': bid,
                 'rank': 1 + sum(s > score for s in scores),

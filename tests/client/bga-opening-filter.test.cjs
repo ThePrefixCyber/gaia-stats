@@ -28,6 +28,10 @@ test('Explorer preserves opted-in BGA links and drops the flag on ineligible fil
   assert.equal(queries.at(-1).get('include_bga'),'1');
   form.elements.player_count.value='3';
   form.elements.player_count.dispatchEvent(new w.Event('change'));
+  assert.equal(input.disabled,false);
+  assert.equal(queries.at(-1).get('include_bga'),'1');
+  form.elements.min_elo.value='100';
+  form.elements.min_elo.dispatchEvent(new w.Event('input'));
   assert.equal(input.disabled,true);
   form.dispatchEvent(new w.Event('submit',{cancelable:true}));
   assert.equal(queries.at(-1).has('include_bga'),false);

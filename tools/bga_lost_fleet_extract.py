@@ -1,4 +1,4 @@
-"""Bulk-extract finished four-player Lost Fleet games from Board Game Arena.
+"""Bulk-extract finished two-, three- and four-player Lost Fleet games from Board Game Arena.
 
 Sources per game:
   - Nublo's Gaia Project Search (gaia-project-search.vercel.app): enumeration
@@ -179,16 +179,19 @@ def fetch_json(url, data):
 
 
 def enumerate_games():
-    """All indexed four-player Lost Fleet games, via winner-race partitions.
+    """All indexed two-, three- and four-player Lost Fleet games.
 
-    The search API caps results at 100, so the space is sliced by the winner's
-    faction (18 disjoint buckets, each far below the cap) and merged.
+    The search API caps results at 100, so each player-count space is sliced
+    by the winner's faction (18 disjoint buckets, each far below the cap)
+    and merged.
     """
     seen = {}
-    for race in RACES:
-        data = fetch_json(SEARCH, {'isLostFleet': True, 'playerCounts': [4], 'winnerRace': race})
-        for g in data['games']:
-            seen[g['tableId']] = g
+    for count in (2, 3, 4):
+        for race in RACES:
+            data = fetch_json(SEARCH, {'isLostFleet': True, 'playerCounts': [count],
+                                       'winnerRace': race})
+            for g in data['games']:
+                seen[g['tableId']] = g
     return sorted(seen.values(), key=lambda g: -g['tableId'])
 
 
@@ -258,8 +261,8 @@ def extract(log, meta, setup_html):
             'starting': [0] * 6, 'buildings': None, 'tracks': None, 'ships': [],
             'basic_count': 0, 'advanced_count': 0, 'federation_count': 0, 'vp': {},
         }
-    if len(seats) != 4:
-        raise ValueError(f"{len(seats)} seats, expected four")
+    if len(seats) not in (2, 3, 4):
+        raise ValueError(f"{len(seats)} seats, expected two to four")
     events = list(notifs(log))
     r1_end = None
     rounds = 0
@@ -462,7 +465,7 @@ def main():
         meta_games = enumerate_games()
         Path('data').mkdir(exist_ok=True)
         Path('data/bga-enumeration.json').write_text(json.dumps(meta_games))
-        print(f'enumerated {len(meta_games)} Lost Fleet four-player games', flush=True)
+        print(f'enumerated {len(meta_games)} Lost Fleet games (two to four players)', flush=True)
     if args.tables:
         wanted = {int(t) for t in args.tables.split(',')}
         meta_games = [g for g in meta_games if g['tableId'] in wanted]

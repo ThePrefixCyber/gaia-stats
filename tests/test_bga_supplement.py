@@ -14,14 +14,18 @@ from gaia_stats.wsgi import Application
 
 
 def fixture():
-    def game(number):
+    def game(number, factions, scores, bids):
         return {'table': str(number), 'ruleset': 'lost-fleet', 'finished': True, 'rounds': 6, 'seats': [
             {'faction': name, 'final_vp': score-bid, 'bid_vp': bid, 'vp': {'other': score-5, 'ship-entry': -5, 'auction': -bid},
              'starting': [2,0,0,0,0,0], 'buildings': [i+1,1,0,0,0,0], 'tracks': [1,0,0,0,0,0],
              'ships': ['eclipse'], 'basic_count': 1, 'advanced_count': 0, 'federation_count': i % 2}
-            for i, (name, score, bid) in enumerate(zip(['hadsch-hallas','nevlas','space-giants','bescods'],
-                                                       [140, 145, 130, 120], [0, 5, 0, 0]))]}
-    return {'schema_version': 1, 'games': [game(123456), game(654321)]}
+            for i, (name, score, bid) in enumerate(zip(factions, scores, bids))]}
+    return {'schema_version': 1, 'games': [
+        game(123456, ['hadsch-hallas','nevlas','space-giants','bescods'], [140, 145, 130, 120], [0, 5, 0, 0]),
+        game(654321, ['hadsch-hallas','nevlas','space-giants','bescods'], [140, 145, 130, 120], [0, 5, 0, 0]),
+        game(222222, ['taklons','ivits'], [140, 130], [0, 0]),
+        game(333333, ['terrans','geodens','xenos'], [140, 145, 130], [0, 5, 0]),
+    ]}
 
 
 class BgaSupplementTests(unittest.TestCase):
@@ -53,23 +57,25 @@ class BgaSupplementTests(unittest.TestCase):
     def test_inclusion_summary_export_explorer_and_health(self):
         baseline = self.body('stats', plot='round-one-structures')
         mix = self.body('stats', plot='round-one-structures', include_bga='1')
-        self.assertEqual((mix['games']-baseline['games'],mix['samples']-baseline['samples'],mix['bga_games']), (2,8,2))
+        self.assertEqual((mix['games']-baseline['games'],mix['samples']-baseline['samples'],mix['bga_games']), (4,13,4))
         off = self.body('openings')
         on = self.body('openings', include_bga='1')
-        self.assertEqual(on['samples']-off['samples'], 8)
+        self.assertEqual(on['samples']-off['samples'], 13)
         for dimension in ('buildings','ships','advanced','tracks'):
-            self.assertEqual(on['coverage'][dimension]-off['coverage'][dimension], 8)
+            self.assertEqual(on['coverage'][dimension]-off['coverage'][dimension], 13)
         self.assertEqual(on['coverage']['basic'], off['coverage']['basic'])
-        self.assertEqual(on['coverage']['federations']-off['coverage']['federations'], 4)
+        self.assertEqual(on['coverage']['federations']-off['coverage']['federations'], 7)
         self.assertEqual(self.body('healthz')['games'], baseline['games'])
-        for flag in ({'player_count':'2'},{'player_count':'3'},{'min_elo':'100'},{'lf_2p_4qic_mode':'variant-only'}):
-            self.assertEqual(self.body('stats', include_bga='1', plot='round-one-structures', **flag)['bga_games'], 0)
+        for flag, expected in (({'player_count':'2'}, 1), ({'player_count':'3'}, 1),
+                              ({'player_count':'4'}, 2), ({'min_elo':'100'}, 0),
+                              ({'lf_2p_4qic_mode':'variant-only'}, 0)):
+            self.assertEqual(self.body('stats', include_bga='1', plot='round-one-structures', **flag)['bga_games'], expected)
         self.assertEqual(self.body('stats', include_bga='1', faction='nevlas', plot='round-one-structures')['bga_games'], 2)
         status, body = self.request('export', include_bga='1')
         self.assertEqual(status, '200 OK')
         csv_rows = list(csv.DictReader(io.StringIO(body.decode())))
         new = [r for r in csv_rows if r['source']=='bga']
-        self.assertEqual(len(new), 8)
+        self.assertEqual(len(new), 13)
         n = next(r for r in new if r['faction']=='nevlas')
         self.assertEqual((n['score'],n['score_before_bid'],n['rank'],n['win_share']), ('140','145','1','0.5'))
         self.assertNotIn(b'score_before_bid', self.request('export')[1])
@@ -88,14 +94,14 @@ class BgaSupplementTests(unittest.TestCase):
     def test_fail_closed_and_reload_cached_queries_after_replacement(self):
         before = self.body('stats', plot='round-one-structures')
         self.assertTrue(self.body('catalog', include_bga='1')['bga_available'])
-        self.assertEqual(self.body('stats', plot='round-one-structures', include_bga='1')['bga_games'], 2)
+        self.assertEqual(self.body('stats', plot='round-one-structures', include_bga='1')['bga_games'], 4)
         self.assertEqual(self.request('stats', include_bga='maybe')[0], '400 Bad Request')
         self.bga.write_text('invalid')
         self.assertFalse(self.body('catalog', include_bga='1')['bga_available'])
         self.assertEqual(self.body('stats', plot='round-one-structures', include_bga='1')['bga_games'], 0)
         self.assertEqual(self.body('stats', plot='round-one-structures'), before)
         self.bga.write_text(json.dumps(fixture()))
-        self.assertEqual(self.body('stats', plot='round-one-structures', include_bga='1')['bga_games'], 2)
+        self.assertEqual(self.body('stats', plot='round-one-structures', include_bga='1')['bga_games'], 4)
         self.bga.unlink()
         self.assertEqual(self.body('openings', include_bga='1'), self.body('openings'))
 
@@ -103,7 +109,7 @@ class BgaSupplementTests(unittest.TestCase):
         for mutate in (lambda p:p['games'][0].update(ruleset='base'),
                        lambda p:p['games'][0].update(finished=False),
                        lambda p:p['games'][0].update(rounds=5),
-                       lambda p:p['games'][0]['seats'].pop(),
+                       lambda p:p['games'][0].update(seats=p['games'][0]['seats'][:1]),
                        lambda p:p['games'][0]['seats'][0].update(final_vp=180),
                        lambda p:p['games'][0]['seats'][0].update(player='removed'),
                        lambda p:p['games'][0]['seats'][0].update(tracks=[-1]*6),
