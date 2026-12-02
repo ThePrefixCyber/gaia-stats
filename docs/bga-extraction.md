@@ -1,6 +1,6 @@
 # Extract Board Game Arena Lost Fleet games for Gaia Stats
 
-The supported path is the **automated extractor**: it pulls finished four-player
+The supported path is the **automated extractor**: it pulls finished two-, three- and four-player
 Gaia Project Lost Fleet tables, reconstructs every seat from the BGA game log,
 and refuses any game whose ledger does not reconcile to the official final
 score. The manual workflow further down is the verification method the
@@ -18,8 +18,9 @@ BGA_USER=... BGA_PASSWORD=... python3 tools/bga_lost_fleet_extract.py \
 
 Credentials are read from the environment only; the BGA session cookie jar is
 cached at `data/bga-cookies.txt`. The extractor enumerates every indexed
-four-player Lost Fleet table via Nublo's Gaia Project Search (sliced by the
-winner's faction, since the search API caps a single listing at 100), then
+two-, three- and four-player Lost Fleet tables via Nublo's Gaia Project
+Search (each player count sliced by the winner's faction, since the search
+API caps a single listing at 100), then
 downloads each BGA archive log (`/archive/archive/logs.html`) and the Nublo
 setup page, with polite delays between requests.
 
@@ -46,7 +47,7 @@ before any bulk run.
 
 ### 2.1 Pick and verify the tables
 
-1. Find a completed four-player Lost Fleet game in BGA game history, or use [Nublo's Gaia Project Search](https://gaia-project-search.vercel.app/) with **Lost fleet** and **4 players** selected to discover candidates.
+1. Find a completed two- to four-player Lost Fleet game in BGA game history, or use [Nublo's Gaia Project Search](https://gaia-project-search.vercel.app/) with **Lost fleet** and the player count selected to discover candidates.
 2. Open the official BGA table. Confirm **Game has ended**, **Lost Fleet expansion enabled**, and exactly four factions in the results. Record the table number from the URL and each faction's official final VP and winning bid (the **VP cost for faction** row in Statistics when shown).
 3. Open **View game replay** and select **Choose this player** for any seat. The graphical replay shows all four factions' boards. Use its **Replay log**, which renders the ships, resources and VP icons. Confirm the game completed all six rounds. Match each replay seat to the faction shown in the official results; use only the faction in the export.
 
@@ -135,4 +136,4 @@ with TemporaryDirectory() as tmp:
 PY
 ```
 
-In **Round 1 Explorer**, keep **Lost Fleet**, **4 players**, and no Elo cutoff. Toggle **Include BGA games**: you should see four player observations per imported game when on, and none when off. Stop the server with Ctrl-C. Leave `GAIA_BGA_SUPPLEMENT` unset on any server that should not serve these rows.
+In **Round 1 Explorer**, keep **Lost Fleet**, any player count from two to four, and no Elo cutoff. Toggle **Include BGA games**: you should see one observation per seat for each imported game when on, and none when off. Stop the server with Ctrl-C. Leave `GAIA_BGA_SUPPLEMENT` unset on any server that should not serve these rows.
