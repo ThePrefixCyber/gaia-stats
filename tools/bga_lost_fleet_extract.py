@@ -178,20 +178,26 @@ def fetch_json(url, data):
         return json.load(r)
 
 
-def enumerate_games():
-    """All indexed two-, three- and four-player Lost Fleet games.
+def enumerate_games(full=True):
+    """Lost Fleet games indexed by Nublo, newest first.
 
-    The search API caps results at 100, so each player-count space is sliced
-    by the winner's faction (18 disjoint buckets, each far below the cap)
-    and merged.
+    The search API caps a single listing at 100. The full sweep slices each
+    player count by the winner's faction (18 disjoint buckets); the recent
+    enumeration used by the incremental refresh just takes the newest 100
+    per player count, which always contains freshly finished tables.
     """
     seen = {}
-    for count in (2, 3, 4):
-        for race in RACES:
-            data = fetch_json(SEARCH, {'isLostFleet': True, 'playerCounts': [count],
-                                       'winnerRace': race})
+    counts = (2, 3, 4)
+    for count in counts:
+        buckets = [None] if not full else [None] + list(RACES)
+        for bucket in buckets:
+            body = {'isLostFleet': True, 'playerCounts': [count]}
+            if bucket is not None:
+                body['winnerRace'] = bucket
+            data = fetch_json(SEARCH, body)
             for g in data['games']:
                 seen[g['tableId']] = g
+            time.sleep(0.5)
     return sorted(seen.values(), key=lambda g: -g['tableId'])
 
 
@@ -445,10 +451,21 @@ def polite_sleep(base):
     time.sleep(base + random.random() * base / 2)
 
 
+def atomic_write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, default=Path('data/bga-lost-fleet.json'))
     parser.add_argument('--report', type=Path, default=Path('data/bga-lost-fleet-report.json'))
+    parser.add_argument('--state', type=Path, default=Path('data/bga-lost-fleet-state.json'),
+                        help='attempted-table record used by --incremental')
+    parser.add_argument('--incremental', action='store_true',
+                        help='only attempt tables new since the last run, merging into --out')
     parser.add_argument('--enumeration', type=Path, help='saved enumeration JSON to reuse')
     parser.add_argument('--tables', help='comma-separated subset of table ids')
     parser.add_argument('--delay', type=float, default=3.0)
@@ -457,7 +474,19 @@ def main():
     args = parser.parse_args()
 
     session = Session(args.cookies, os.environ.get('BGA_USER'), os.environ.get('BGA_PASSWORD'))
-    if args.enumeration and args.enumeration.exists():
+    existing, state = [], {}
+    if args.incremental:
+        if args.out.exists():
+            existing = json.loads(args.out.read_text()).get('games', [])
+        if args.state.exists():
+            state = json.loads(args.state.read_text())
+        meta_games = enumerate_games(full=False)
+        have = {game['table'] for game in existing}
+        meta_games = [g for g in meta_games
+                      if str(g['tableId']) not in have and str(g['tableId']) not in state]
+        print(f'incremental: {len(existing)} games published, {len(meta_games)} new tables to try',
+              flush=True)
+    elif args.enumeration and args.enumeration.exists():
         meta_games = json.loads(args.enumeration.read_text())
         meta_games.sort(key=lambda g: -g['tableId'])
         print(f'reusing enumeration of {len(meta_games)} games', flush=True)
@@ -492,6 +521,8 @@ def main():
             entry['status'] = 'skipped'
             entry['reason'] = str(error)[:200]
             failures += 1
+        if args.incremental:
+            state[str(table)] = entry['status'] + (':' + entry['reason'] if 'reason' in entry else '')
         report.append(entry)
         done = index + 1
         print(f"[{done}/{len(meta_games)}] {table} {entry['status']}"
@@ -499,15 +530,23 @@ def main():
         if done < len(meta_games):
             polite_sleep(args.delay)
 
-    payload = {'schema_version': 1, 'games': games}
-    if games:
-        normalize(payload)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(payload, indent=1))
-    args.report.write_text(json.dumps({
+    if args.incremental:
+        merged = {game['table']: game for game in existing}
+        for game in games:
+            merged.setdefault(game['table'], game)
+        payload = {'schema_version': 1, 'games': list(merged.values())}
+    else:
+        payload = {'schema_version': 1, 'games': games}
+    if payload['games']:
+        normalize(payload)  # fail closed: the published file always validates
+    atomic_write(args.out, json.dumps(payload, indent=1))
+    if args.incremental:
+        atomic_write(args.state, json.dumps(state, indent=1))
+    atomic_write(args.report, json.dumps({
         'extracted': len(games), 'skipped': failures, 'checked_at': time.strftime('%Y-%m-%dT%H:%M:%S'),
         'games': report}, indent=1))
-    print(f"done: {len(games)} games validated, {failures} skipped", flush=True)
+    print(f"done: {len(games)} games validated, {failures} skipped, "
+          f"{len(payload['games'])} published", flush=True)
 
 
 if __name__ == '__main__':

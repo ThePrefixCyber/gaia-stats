@@ -137,3 +137,37 @@ PY
 ```
 
 In **Round 1 Explorer**, keep **Lost Fleet**, any player count from two to four, and no Elo cutoff. Toggle **Include BGA games**: you should see one observation per seat for each imported game when on, and none when off. Stop the server with Ctrl-C. Leave `GAIA_BGA_SUPPLEMENT` unset on any server that should not serve these rows.
+
+## 3. Continuous refresh (on the VPS)
+
+`deploy/units/gaia-stats-bga-refresh.{service,timer}` keep the supplement
+current. Every six hours (plus up to thirty minutes of jitter, and once after
+boot) the timer runs the extractor in `--incremental` mode: it lists the
+newest finished tables per player count, attempts only tables never tried
+before, merges validated games into the published supplement atomically, and
+records every attempt in the state file. Failed-closed by design: a run that
+cannot validate leaves the previous file untouched, and the application keeps
+serving the last good supplement (it re-reads the file when the inode or
+mtime changes, so no restart is needed).
+
+One-time setup as root:
+
+```sh
+install -d -m 0750 -o gaia-stats -g gaia-stats /var/lib/gaia-stats/bga-supplement
+install -d -m 0750 /etc/gaia-stats
+umask 077 && printf 'BGA_USER=...\nBGA_PASSWORD=...\n' > /etc/gaia-stats/bga.env
+install -m 0644 deploy/units/gaia-stats-bga-refresh.service /etc/systemd/system/
+install -m 0644 deploy/units/gaia-stats-bga-refresh.timer /etc/systemd/system/
+systemd-analyze verify /etc/systemd/system/gaia-stats-bga-refresh.service /etc/systemd/system/gaia-stats-bga-refresh.timer
+systemctl daemon-reload
+systemctl enable --now gaia-stats-bga-refresh.timer
+systemctl start gaia-stats-bga-refresh.service   # first cycle, then inspect
+```
+
+Seed files placed by an operator (owned by `gaia-stats`): the published
+supplement, the attempted-table state, and optionally a session cookie jar;
+without a jar the first cycle logs in with the environment credentials.
+Each cycle's outcome is appended to
+`/var/lib/gaia-stats/bga-supplement/bga-lost-fleet-report.json`. A full
+re-sweep of everything ever attempted is a manual `--tables` run after
+clearing the state file; retention on BGA's side rarely restores pruned logs.

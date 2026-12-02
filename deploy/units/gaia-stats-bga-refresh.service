@@ -1,0 +1,23 @@
+[Unit]
+Description=Incremental BGA Lost Fleet extraction and atomic supplement publication
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=gaia-stats
+Group=gaia-stats
+WorkingDirectory=/opt/gaia-stats
+EnvironmentFile=/etc/gaia-stats/bga.env
+ExecStart=/opt/gaia-stats/.venv/bin/python tools/bga_lost_fleet_extract.py --incremental --out /var/lib/gaia-stats/bga-supplement/bga-lost-fleet.json --state /var/lib/gaia-stats/bga-supplement/bga-lost-fleet-state.json --report /var/lib/gaia-stats/bga-supplement/bga-lost-fleet-report.json --cookies /var/lib/gaia-stats/bga-supplement/bga-cookies.txt --delay 2
+TimeoutStartSec=10min
+MemoryHigh=256M
+MemoryMax=512M
+CPUQuota=50%
+Nice=10
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gaia-stats
