@@ -519,7 +519,10 @@ def main():
             else:
                 state.pop(str(table), None)
         meta_games = []
-        for table in sorted((int(k) for k, v in state.items() if v == 'watching'), reverse=True):
+        # Tables left 'settling' by an interrupted or throttled run are
+        # unfinished business: re-check them alongside watched tables.
+        for table in sorted((int(k) for k, v in state.items()
+                             if v in ('watching', 'settling')), reverse=True):
             infos = session.table_info(table)
             status = str(infos.get('table_status') or infos.get('status') or '')
             if status in ('archive', 'finished', 'gameover'):
@@ -544,6 +547,10 @@ def main():
     limit_walls = 0
     for index, table in enumerate(meta_games):
         entry = {'table': table, 'status': 'ok'}
+        # Newly watched tables must stay retryable on hosts that run without
+        # --retry; bulk-recovery tables keep their retryable skip marking.
+        previous = state.get(str(table))
+        watched = previous in ('watching', 'settling')
         try:
             infos = session.table_info(table)
             log = session.fetch_log(table)
@@ -585,16 +592,21 @@ def main():
             except ReplayLimit:
                 entry['status'] = 'postponed'
                 entry['reason'] = 'BGA replay limit'
-                state[str(table)] = 'skipped:archive log unavailable: replay limit'
+                state[str(table)] = ('settling' if watched
+                                     else 'skipped:archive log unavailable: replay limit')
             except Exception as error:
                 entry['status'] = 'skipped'
                 entry['reason'] = str(error)[:200]
-                state[str(table)] = 'skipped:' + entry['reason'][:120]
+                transient = watched and str(error).startswith('archive log unavailable')
+                state[str(table)] = ('settling' if transient
+                                     else 'skipped:' + entry['reason'][:120])
                 failures += 1
         except Exception as error:
             entry['status'] = 'skipped'
             entry['reason'] = str(error)[:200]
-            state[str(table)] = 'skipped:' + entry['reason'][:120]
+            transient = watched and str(error).startswith('archive log unavailable')
+            state[str(table)] = ('settling' if transient
+                                 else 'skipped:' + entry['reason'][:120])
             failures += 1
         report.append(entry)
         done = index + 1
