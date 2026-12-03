@@ -3,8 +3,8 @@ Description=Conservative incremental BGA Lost Fleet refresh
 
 [Timer]
 OnBootSec=10min
-OnUnitInactiveSec=6h
-RandomizedDelaySec=30min
+OnUnitInactiveSec=30min
+RandomizedDelaySec=5min
 Persistent=true
 Unit=gaia-stats-bga-refresh.service
 

@@ -17,37 +17,44 @@ BGA_USER=... BGA_PASSWORD=... python3 tools/bga_lost_fleet_extract.py \
 ```
 
 Credentials are read from the environment only; the BGA session cookie jar is
-cached at `data/bga-cookies.txt`. The extractor enumerates every indexed
-two-, three- and four-player Lost Fleet tables via Nublo's Gaia Project
-Search (each player count sliced by the winner's faction, since the search
-API caps a single listing at 100), then
-downloads each BGA archive log (`/archive/archive/logs.html`) and the Nublo
-setup page, with polite delays between requests.
+cached at `data/bga-cookies.txt`. Everything is native Board Game Arena:
 
-Per game it reconstructs, from the log and the search metadata:
+- **Discovery**: the lobby table feed (`tablemanager/.../tableinfos.html`)
+  lists every open Gaia Project table with its options; tables with the Lost
+  Fleet option (option 107) enabled are recorded and followed until they
+  finish.
+- **Status and official results**: the per-table info endpoint reports the
+  table status, the official final score and rank of every seat, and the
+  end-game reason (conceded or abnormal endings are rejected).
+- **Replay data**: finished tables keep their full notification log in cold
+  storage; `requestTableArchive` restores it on demand and the complete
+  event stream is replayed.
 
-- faction, official final score and winning auction bid,
+Per game the extractor reconstructs, from the raw log:
+
+- faction (from the faction-selection events), official final score and
+  winning auction bid, with the immediate-spend and deferred settlement
+  variants plus the auction compensation grant at setup,
 - the signed VP ledger (charging, ship-entry, round-bonus, federation-token,
   pass-booster, pass-technology, technology, other, income, final-1, final-2,
   research, resources, auction),
-- starting buildings, Round 1 buildings (setup-page map timeline, with the
-  log replay as fallback), Round 1 research levels, explored ships, and owned
+- starting buildings, Round 1 buildings (state-aware upgrade chains: some
+  faction boards upgrade a trading station directly to an academy or a lab
+  directly to the planetary institute), Round 1 research levels (faction
+  board starting levels plus the observed moves), explored ships, and owned
   basic/advanced tiles and federation tokens at the Round 1 boundary.
 
-Every seat must satisfy `10 + sum(vp) == official final score`; the game is
-skipped and reported otherwise, never guessed. Tables whose BGA archive log is
-no longer retained ("Cannot find gamenotifs log file") are skipped with that
-reason. The report JSON records one row per table with its status.
-
-The rules were validated by reproducing both manually verified pilot games
-(tables `951470167` and `955495298`) field-for-field, ledger for ledger,
-before any bulk run.
-
-## 2. Manual verification of one table
+Every seat must satisfy `10 + sum(vp) == official final score` from the
+table's official results; the game is skipped and reported otherwise, never
+guessed. Tables whose replay was never restored fail closed with the archive
+reason. The report JSON records one row per table with its status. Use
+`--retry` to re-attempt tables previously skipped as unavailable: the
+archive restore usually recovers them. The rules were validated by
+reproducing every published game field-for-field before bulk runs.
 
 ### 2.1 Pick and verify the tables
 
-1. Find a completed two- to four-player Lost Fleet game in BGA game history, or use [Nublo's Gaia Project Search](https://gaia-project-search.vercel.app/) with **Lost fleet** and the player count selected to discover candidates.
+1. Find a completed two- to four-player Lost Fleet game in BGA game history (Board Game Arena's own lobby and player pages list tables), and open the official BGA table.
 2. Open the official BGA table. Confirm **Game has ended**, **Lost Fleet expansion enabled**, and exactly four factions in the results. Record the table number from the URL and each faction's official final VP and winning bid (the **VP cost for faction** row in Statistics when shown).
 3. Open **View game replay** and select **Choose this player** for any seat. The graphical replay shows all four factions' boards. Use its **Replay log**, which renders the ships, resources and VP icons. Confirm the game completed all six rounds. Match each replay seat to the faction shown in the official results; use only the faction in the export.
 
