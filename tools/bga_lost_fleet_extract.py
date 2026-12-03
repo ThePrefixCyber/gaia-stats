@@ -216,7 +216,10 @@ class Session:
 
     def fetch_log(self, table, attempts=2):
         """Restore the cold archive of a finished table on demand."""
-        self.call(REQUEST_ARCHIVE, {'table': str(table)})
+        raw = self.call(REQUEST_ARCHIVE, {'table': str(table)})
+        result = json.loads(raw.decode('utf-8', 'replace'))
+        if 'reached a limit' in str(result.get('error') or ''):
+            raise ReplayLimit('BGA replay generation limit reached')
         for _ in range(4):
             ready = self.call(ARCHIVE_READY, {'table': str(table)})
             if b'"data":true' in ready.replace(b' ', b''):
@@ -228,6 +231,10 @@ class Session:
             raise RuntimeError('archive log unavailable: '
                                + str(result.get('error'))[:80])
         return result['data']
+
+
+class ReplayLimit(Exception):
+    """BGA throttles on-demand replay generation; wait and resume later."""
 
 
 def notifs(log):
@@ -525,8 +532,6 @@ def main():
         candidates = [t for t, v in state.items()
                       if v.startswith('skipped:archive log unavailable')]
         if args.retry:
-            for t in candidates:
-                state[str(t)] = 'watching' if False else state[str(t)]  # retried below
             retry_ids = sorted((int(t) for t in candidates), reverse=True)
             meta_games = sorted(set(meta_games) | set(retry_ids), reverse=True)
         print(f'watching {sum(1 for v in state.values() if v == "watching")} open tables; '
@@ -536,6 +541,7 @@ def main():
         meta_games = meta_games[:args.limit]
 
     games, report, failures = [], [], 0
+    limit_walls = 0
     for index, table in enumerate(meta_games):
         entry = {'table': table, 'status': 'ok'}
         try:
@@ -548,6 +554,43 @@ def main():
             else:
                 games.append(game)
                 state[str(table)] = 'ok'
+        except ReplayLimit:
+            # BGA throttles on-demand replay generation. The state file keeps
+            # every unfinished table re-attemptable, so back off politely and
+            # stop the run after escalating walls; the next scheduled cycle
+            # resumes where this one stopped.
+            limit_walls += 1
+            if limit_walls > 3:
+                print(f'[{index + 1}/{len(meta_games)}] {table} postponed: '
+                      f'replay limit; stopping this run, '
+                      f'{len(meta_games) - index} tables left for later', flush=True)
+                report.append({'table': table, 'status': 'postponed',
+                               'reason': 'BGA replay limit'})
+                break
+            wait = 15 * 60 * limit_walls
+            print(f'[{index + 1}/{len(meta_games)}] {table} replay limit; '
+                  f'backing off {wait // 60} minutes', flush=True)
+            time.sleep(wait)
+            entry = {'table': table, 'status': 'ok'}
+            try:
+                infos = session.table_info(table)
+                log = session.fetch_log(table)
+                game = extract(table, log, infos)
+                if game['table'] in have:
+                    entry['status'] = 'skipped'
+                    entry['reason'] = 'already published'
+                else:
+                    games.append(game)
+                    state[str(table)] = 'ok'
+            except ReplayLimit:
+                entry['status'] = 'postponed'
+                entry['reason'] = 'BGA replay limit'
+                state[str(table)] = 'skipped:archive log unavailable: replay limit'
+            except Exception as error:
+                entry['status'] = 'skipped'
+                entry['reason'] = str(error)[:200]
+                state[str(table)] = 'skipped:' + entry['reason'][:120]
+                failures += 1
         except Exception as error:
             entry['status'] = 'skipped'
             entry['reason'] = str(error)[:200]
