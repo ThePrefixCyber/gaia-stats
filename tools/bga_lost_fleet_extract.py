@@ -1,23 +1,27 @@
 """Bulk-extract finished two-, three- and four-player Lost Fleet games from Board Game Arena.
 
-Sources per game:
-  - Nublo's Gaia Project Search (gaia-project-search.vercel.app): enumeration
-    (isLostFleet, 4 players), faction names, official final scores, auction
-    faction costs and per-round research levels (round 1 = the site's tracks).
-  - Board Game Arena archive log (POST /archive/archive/logs.html): the signed
-    VP ledger, explored ships, owned tiles, federations and starting buildings.
-  - Nublo's game-setup page: the map timeline used to cross-check Round 1
-    buildings; the BGA log replay is the fallback.
+Everything is native Board Game Arena; no third-party index is involved.
 
-Every seat must reconcile: 10 + sum(vp ledger) == the official final score.
-Games that fail any check are skipped and reported, never guessed.
+  - Discovery: the lobby table feed lists every open Gaia Project table with
+    its options; tables with the Lost Fleet option enabled are tracked from
+    creation until they finish.
+  - Status and official results: the per-table info endpoint reports the
+    table status, the official final score and rank of every player, and the
+    end-game reason.
+  - Replay data: finished tables keep their full notification log in cold
+    storage; it is restored on demand and every seat's signed VP ledger is
+    reconstructed from the raw events.
+
+A game is only published when the reconstructed ledger reconciles to the
+official final score for every seat. Anything else is skipped and reported,
+never guessed.
 
 Usage:
   BGA_USER=... BGA_PASSWORD=... python3 tools/bga_lost_fleet_extract.py \
       --out data/bga-lost-fleet.json --report data/bga-lost-fleet-report.json
 
-The Board Game Arena credentials are only read from the environment; the
-session cookie jar is cached at --cookies (outside the repository).
+Credentials are only read from the environment; the session cookie jar is
+cached at --cookies (outside the repository).
 """
 import argparse
 from collections import Counter
@@ -34,15 +38,17 @@ from urllib.request import Request, urlopen
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gaia_stats.bga import FACTIONS, normalize
 
-NUBLO = "https://gaia-project-search.vercel.app"
 BGA = "https://en.boardgamearena.com"
-SEARCH = NUBLO + "/api/search"
-LOGS = BGA + "/archive/archive/logs.html"
 ACCOUNT = BGA + "/account"
 LOGIN = BGA + "/account/auth/loginUserWithPassword.html"
-SETUP = NUBLO + "/game-setup?table="
-FLIGHT = re.compile(r'self\.__next_f\.push\((\[1,.*?\])\)</script>', re.S)
-VP_TOKEN = re.compile(r"\[VP(-?\d+)\]")
+LOBBY = BGA + "/tablemanager/tablemanager/tableinfos.html"
+TABLEINFO = BGA + "/table/table/tableinfos.html"
+REQUEST_ARCHIVE = BGA + "/gamereview/gamereview/requestTableArchive.html"
+ARCHIVE_READY = BGA + "/gamereview/gamereview/checkTableArchiveReady.html"
+LOGS = BGA + "/archive/archive/logs.html"
+GAME_ID = 1495  # Gaia Project
+LOST_FLEET_OPTION = '107'
+LOST_FLEET_ON = '2'
 
 RACES = ('Terrans', 'Lantids', 'Xenos', 'Gleens', 'Taklons', 'Ambas',
          'Hadsch Hallas', 'Ivits', 'Geodens', "Bal T'aks", 'Firacs', 'Bescods',
@@ -53,6 +59,20 @@ SLUGS = {'Terrans': 'terrans', 'Lantids': 'lantids', 'Xenos': 'xenos', 'Gleens':
          'Ivits': 'ivits', 'Geodens': 'geodens', "Bal T'aks": 'baltaks', 'Firacs': 'firaks',
          'Bescods': 'bescods', 'Nevlas': 'nevlas', 'Itars': 'itars', 'Tinkeroids': 'tinkeroids',
          'Darkanians': 'darkanians', 'Moweyds': 'moweyds', 'Space Giants': 'space-giants'}
+# Starting research levels per faction, order Terraforming, Navigation, AI,
+# Gaia Project, Economy, Science; derived from the first player state of real
+# game logs (the values printed on the faction boards).
+INITIAL_RESEARCH = {
+    'terrans': [0, 0, 0, 1, 0, 0], 'lantids': [0, 0, 0, 0, 0, 0],
+    'xenos': [0, 0, 1, 0, 0, 0], 'gleens': [0, 1, 0, 0, 0, 0],
+    'taklons': [0, 0, 0, 0, 0, 0], 'ambas': [0, 1, 0, 0, 0, 0],
+    'hadsch-hallas': [0, 0, 0, 0, 1, 0], 'ivits': [0, 0, 0, 0, 0, 0],
+    'geodens': [1, 0, 0, 0, 0, 0], 'baltaks': [0, 0, 0, 1, 0, 0],
+    'firaks': [0, 0, 0, 0, 0, 0], 'bescods': [0, 0, 0, 0, 0, 0],
+    'nevlas': [0, 0, 0, 0, 0, 1], 'itars': [0, 0, 0, 0, 0, 0],
+    'tinkeroids': [0, 0, 0, 0, 0, 1], 'darkanians': [0, 1, 0, 0, 1, 0],
+    'moweyds': [0, 0, 0, 1, 0, 0], 'space-giants': [0, 1, 0, 0, 0, 0],
+}
 BUILDING = {4: 0, 5: 1, 6: 2, 9: 3, 7: 4, 8: 5}  # mine, TS, lab, PI, academy L, academy R
 UPGRADE_FROM = {5: 4, 6: 5, 9: 5, 7: 6, 8: 6}
 SHIP = {15: 'eclipse', 16: 'tfmars', 17: 'rebellion', 18: 'twilight'}
@@ -90,7 +110,6 @@ class Session:
         return "; ".join(pairs)
 
     def _absorb(self, raw_headers):
-        """Merge any Set-Cookie headers into the jar."""
         rows = {r.split("\t")[5]: r for r in self._jar_rows()}
         changed = False
         for name, value in raw_headers:
@@ -101,11 +120,10 @@ class Session:
                 continue
             cookie_name, cookie_value = first.split('=', 1)
             attrs = value.lower()
-            domain = '.boardgamearena.com'
-            secure = 'secure' in attrs
-            expires = 'Thu, 01 Jan 2026 00:00:00 GMT'
-            rows[cookie_name] = '\t'.join((domain, 'FALSE', '/', 'TRUE' if secure else 'FALSE',
-                                          expires, cookie_name, cookie_value))
+            rows[cookie_name] = '\t'.join(('.boardgamearena.com', 'FALSE', '/',
+                                           'TRUE' if 'secure' in attrs else 'FALSE',
+                                           'Thu, 01 Jan 2026 00:00:00 GMT',
+                                           cookie_name, cookie_value))
             changed = True
         if changed:
             self.jar.parent.mkdir(parents=True, exist_ok=True)
@@ -113,7 +131,6 @@ class Session:
         return changed
 
     def _refresh_token(self):
-        """Fetch a request token tied to the current cookie session."""
         status, headers, raw = http(ACCOUNT, cookies=self._load() or None,
                                     headers={'User-Agent': 'gaia-stats-extractor/1.0'})
         m = re.search(r"requestToken: '([^']+)'", raw.decode('utf-8', 'replace'))
@@ -123,7 +140,6 @@ class Session:
         self._absorb(headers)
 
     def ensure(self):
-        """Return the cookie header, refreshing the token for this session."""
         if self.token is None:
             self._refresh_token()
         return self._load()
@@ -143,7 +159,7 @@ class Session:
         self.token = None
         return True
 
-    def post(self, url, data, attempt=0):
+    def call(self, url, data, attempt=0):
         cookies = self.ensure()
         payload = dict(data, request_token=self.token)
         status, headers, raw = (None, [], b'')
@@ -168,147 +184,164 @@ class Session:
                 self.login()
             else:
                 self.token = None
-            return self.post(url, data, attempt + 1)
+            return self.call(url, data, attempt + 1)
         raise RuntimeError(f'BGA request failed for {url} (HTTP {status})')
 
+    def fetch_json(self, url, data):
+        raw = self.call(url, data)
+        result = json.loads(raw.decode('utf-8', 'replace'))
+        if str(result.get('status')) != '1':
+            raise RuntimeError('BGA refused ' + url.split('/')[-1] + ': '
+                               + str(result.get('error'))[:120])
+        return result['data']
 
-def fetch_json(url, data):
-    req = Request(url, json.dumps(data).encode(), {'Content-Type': 'application/json'})
-    with urlopen(req, timeout=60) as r:
-        return json.load(r)
-
-
-def enumerate_games(full=True):
-    """Lost Fleet games indexed by Nublo, newest first.
-
-    The search API caps a single listing at 100. The full sweep slices each
-    player count by the winner's faction (18 disjoint buckets); the recent
-    enumeration used by the incremental refresh just takes the newest 100
-    per player count, which always contains freshly finished tables.
-    """
-    seen = {}
-    counts = (2, 3, 4)
-    for count in counts:
-        buckets = [None] if not full else [None] + list(RACES)
-        for bucket in buckets:
-            body = {'isLostFleet': True, 'playerCounts': [count]}
-            if bucket is not None:
-                body['winnerRace'] = bucket
-            data = fetch_json(SEARCH, body)
-            for g in data['games']:
-                seen[g['tableId']] = g
+    def lobby(self):
+        """Open Gaia Project tables with the Lost Fleet option enabled."""
+        seen = {}
+        for mode in ('async_open', 'realtime_open'):
+            data = self.fetch_json(LOBBY, {'status': mode, 'games': str(GAME_ID)})
+            for table in (data.get('tables') or {}).values():
+                options = table.get('options') or {}
+                value = options.get(LOST_FLEET_OPTION)
+                if isinstance(value, dict):
+                    value = value.get('value')
+                if str(value) == LOST_FLEET_ON:
+                    seen[int(table['id'])] = {'id': int(table['id']),
+                                               'max_player': int(table.get('max_player') or 0)}
             time.sleep(0.5)
-    return sorted(seen.values(), key=lambda g: -g['tableId'])
+        return seen
+
+    def table_info(self, table):
+        return self.fetch_json(TABLEINFO, {'id': str(table)})
+
+    def fetch_log(self, table, attempts=2):
+        """Restore the cold archive of a finished table on demand."""
+        self.call(REQUEST_ARCHIVE, {'table': str(table)})
+        for _ in range(4):
+            ready = self.call(ARCHIVE_READY, {'table': str(table)})
+            if b'"data":true' in ready.replace(b' ', b''):
+                break
+            time.sleep(2)
+        raw = self.call(LOGS, {'table': str(table), 'translated': 'true'})
+        result = json.loads(raw.decode('utf-8', 'replace'))
+        if str(result.get('status')) != '1':
+            raise RuntimeError('archive log unavailable: '
+                               + str(result.get('error'))[:80])
+        return result['data']
 
 
 def notifs(log):
-    for packet in log['data']['logs']:
+    for packet in log['logs']:
         for item in packet.get('data', []):
             if isinstance(item, dict):
                 yield item
 
 
-def flight_payload(html):
-    try:
-        return ''.join(json.loads(m[1])[1] for m in FLIGHT.finditer(html))
-    except Exception:
-        return ""
+def bump(ledger, key, value):
+    if value:
+        ledger[key] = ledger.get(key, 0) + value
 
 
-def one_field(payload, name):
-    hits = list(re.finditer(r'"' + re.escape(name) + r'"\s*:\s*', payload))
-    if len(hits) != 1:
-        return None
-    try:
-        return json.JSONDecoder().raw_decode(payload[hits[0].end():])[0]
-    except Exception:
-        return None
+def option_value(infos, option_id):
+    value = (infos.get('options') or {}).get(option_id)
+    return str(value.get('value') if isinstance(value, dict) else value)
 
 
-def timeline_seats(setup_html):
-    """Round 1 and setup building counts per faction from the setup page."""
-    payload = flight_payload(setup_html)
-    players = one_field(payload, 'timelinePlayers')
-    timeline = one_field(payload, 'timeline')
-    if not players or not timeline:
-        return None, None
-    faction = {}
-    for row in players:
-        name = re.sub(r'[^a-z]+', '-', row['raceName'].lower()).strip('-')
-        faction[row['playerId']] = {'firacs': 'firaks', 'bal-t-aks': 'baltaks'}.get(name, name)
-    counts = {f: Counter() for f in faction.values()}
-    steps = timeline['steps'] if isinstance(timeline, dict) else timeline
-    board = {}
-    for step in steps:
-        if step.get('round', 0) > 1:
-            continue
-        for delta in step.get('changes', []):
-            if 'structures' in delta:
-                board[delta['hex']] = delta['structures']
-    for stack in board.values():
-        for piece in stack:
-            owner = faction.get(piece.get('playerId'))
-            if owner is not None and piece.get('buildingId') in BUILDING:
-                counts[owner][BUILDING[piece['buildingId']]] += 1
-    seats = {f: [c[i] for i in range(6)] for f, c in counts.items()}
-    return seats, sorted(faction.values())
+def official_scores(infos):
+    result = infos.get('result') or {}
+    if result.get('concede') not in (None, '0', 0):
+        raise ValueError('table was conceded')
+    if result.get('endgame_reason') not in (None, 'normal_end'):
+        raise ValueError('abnormal end of game: ' + str(result.get('endgame_reason')))
+    scores = {}
+    for player in result.get('player') or []:
+        if player.get('score') is not None:
+            scores[str(player.get('player_id'))] = int(player['score'])
+    if not scores:
+        raise ValueError('no official scores published for this table')
+    return scores
 
 
-def extract(log, meta, setup_html):
-    """Build one supplement game from the archive log plus search metadata."""
-    roster = {p['id']: p['name'] for p in log['data']['players']}
-    seats = {}
-    for player in meta['players']:
-        slug = SLUGS[player['raceName']]
-        if slug not in FACTIONS:
-            raise ValueError('unknown faction ' + player['raceName'])
-        seats[player['playerName']] = {
-            'faction': slug, 'final_vp': int(player['finalScore']), 'bid_vp': 0,
-            'starting': [0] * 6, 'buildings': None, 'tracks': None, 'ships': [],
-            'basic_count': 0, 'advanced_count': 0, 'federation_count': 0, 'vp': {},
-        }
-    if len(seats) not in (2, 3, 4):
-        raise ValueError(f"{len(seats)} seats, expected two to four")
+def extract(table, log, infos):
+    """Build one supplement game from the raw archive log and official results."""
+    roster = {str(p['id']): p['name'] for p in log['players']}
+    scores = official_scores(infos)
+    if option_value(infos, LOST_FLEET_OPTION) != LOST_FLEET_ON:
+        raise ValueError('Lost Fleet option not enabled on this table')
+    if len(roster) not in (2, 3, 4):
+        raise ValueError(f'{len(roster)} seats, expected two to four')
     events = list(notifs(log))
-    r1_end = None
-    rounds = 0
-    for i, n in enumerate(events):
+    r1_end, rounds = None, 0
+    race_of = {}
+    for position, n in enumerate(events):
+        if n.get('type') == 'notifyChooseRace':
+            a = n.get('args') or {}
+            race = RACES[a['raceId'] - 1] if isinstance(a.get('raceId'), int) else None
+            if race is None or a.get('player_name') not in roster.values():
+                raise ValueError('unrecognised faction selection event')
+            race_of[a['player_name']] = SLUGS[race]
         if (n.get('log') or '') == 'Round ${roundNum} has ended':
             rounds = max(rounds, (n.get('args') or {}).get('roundNum') or 0)
             if (n.get('args') or {}).get('roundNum') == 1:
-                r1_end = i
-        if n.get('type') == 'notifyUpdate':
-            cfg = (n.get('args') or {}).get('board', {}).get('config')
-            if cfg is not None and not cfg.get('lostFleet'):
-                raise ValueError('not a Lost Fleet table')
+                r1_end = position
+    if len(race_of) != len(roster) or len(set(race_of.values())) != len(roster):
+        raise ValueError('faction selection missing or duplicated')
     if rounds != 6 or r1_end is None:
         raise ValueError(f'{rounds} rounds; no round-one boundary')
+    slug_of = {pid: race_of[name] for pid, name in roster.items()}
+    if set(slug_of) != set(scores):
+        raise ValueError('official results do not cover every seat')
+    seats = {roster[pid]: {'faction': slug_of[pid], 'final_vp': scores[pid], 'bid_vp': 0,
+                           'starting': None, 'buildings': None, 'tracks': None, 'ships': [],
+                           'basic_count': 0, 'advanced_count': 0, 'federation_count': 0,
+                           'vp': {}} for pid in roster}
+    replay = {name: {'start': Counter(), 'bld': Counter(), 'ships': set(),
+                     'moves': Counter(), 'first_state': None, 'first_move': None} for name in seats}
 
-    replay = {name: {'start': Counter(), 'bld': Counter(), 'ships': set()} for name in seats}
-    finals = {name: [] for name in seats}
-    for n in events[:r1_end + 1]:
+    for position, n in enumerate(events[:r1_end + 1]):
         a = n.get('args') or {}
         if not isinstance(a, dict):
             continue
         name = a.get('player_name')
+        log_text = n.get('log') or ''
         if name not in seats:
             continue
-        log_text = n.get('log') or ''
         seat, state = seats[name], replay[name]
-        if 'places a starting' in log_text and a.get('buildingId') in BUILDING:
-            kind = BUILDING[a['buildingId']]
+        if n.get('type') == 'notifyResearch' and isinstance(a.get('whichResearch'), int):
+            if state['first_move'] is None:
+                state['first_move'] = position
+            if 1 <= a['whichResearch'] <= 6:
+                state['moves'][a['whichResearch'] - 1] += 1
+        bid = a.get('buildingId')
+        if 'places a starting' in log_text and bid in BUILDING:
+            kind = BUILDING[bid]
             state['start'][kind] += 1
             state['bld'][kind] += 1
         elif ('to build a [BUILDING' in log_text or 'builds a [BUILDING' in log_text
                 or 'to place a [BUILDING' in log_text):
-            if a.get('buildingId') in BUILDING:
-                state['bld'][BUILDING[a['buildingId']]] += 1
-        elif 'to upgrade to a [BUILDING' in log_text and a.get('buildingId') in BUILDING:
-            state['bld'][BUILDING[UPGRADE_FROM[a['buildingId']]]] -= 1
-            state['bld'][BUILDING[a['buildingId']]] += 1
-        elif 'downgrades a [BUILDING' in log_text and a.get('buildingId') in BUILDING:
+            if bid in BUILDING:
+                state['bld'][BUILDING[bid]] += 1
+        elif 'to upgrade to a [BUILDING' in log_text and bid in BUILDING:
+            # The log names only the new building. Standard Gaia Project
+            # chains are mine -> TS -> lab/PI and lab -> academy, but some
+            # faction boards (Bescods) upgrade a trading station directly
+            # to an academy, or a lab directly to the planetary institute:
+            # consume whichever legal predecessor the seat actually owns.
+            if bid == 5:
+                source = 4
+            elif bid == 6:
+                source = 5
+            elif bid == 9:
+                source = 5 if state['bld'][BUILDING[5]] > 0 else 6
+            else:
+                source = 6 if state['bld'][BUILDING[6]] > 0 else 5
+            if state['bld'][BUILDING[source]] <= 0:
+                raise ValueError(f"upgrade to {bid} without an owned {source}")
+            state['bld'][BUILDING[source]] -= 1
+            state['bld'][BUILDING[bid]] += 1
+        elif 'downgrades a [BUILDING' in log_text and bid in BUILDING:
             state['bld'][2] -= 1
-            state['bld'][BUILDING[a['buildingId']]] += 1
+            state['bld'][BUILDING[bid]] += 1
         elif 'to explore [SHIP' in log_text:
             if a.get('shipType') in SHIP:
                 state['ships'].add(SHIP[a['shipType']])
@@ -319,31 +352,34 @@ def extract(log, meta, setup_html):
                 seat['advanced_count'] += 1
         elif 'to form a federation' in log_text or 'federation token from the research track' in log_text:
             seat['federation_count'] += 1
+        pl = a.get('player')
+        if isinstance(pl, dict) and pl.get('research') and state['first_state'] is None:
+            state['first_state'] = (position, list(pl['research'][1:7]))
 
-    for i, n in enumerate(events):
+    finals = {name: [] for name in seats}
+    for n in events:
         a = n.get('args') or {}
         if not isinstance(a, dict):
             continue
         name = a.get('player_name')
         log_text = n.get('log') or ''
         if 'All players receive' in log_text and 'at least 10 VP' in log_text:
-            # Auction compensation granted to every seat at setup.
             for seat in seats.values():
                 bump(seat['vp'], 'income', a.get('vp') or 0)
             continue
         if 'wins the auction' in log_text:
             if 'when the game ends' in log_text:
-                continue  # the end-of-game settlement event carries the deduction
+                continue
             if name in seats and (a.get('vp') or 0) > 0:
                 if seats[name]['bid_vp']:
-                    raise ValueError('duplicate auction settlement for ' + name)
+                    raise ValueError('duplicate auction settlement for ' + str(name))
                 seats[name]['bid_vp'] = a['vp']
                 bump(seats[name]['vp'], 'auction', -a['vp'])
             continue
         if name not in seats and n.get('type') != 'notifyScore':
             continue
         if 'to explore [SHIP' in log_text and name in seats:
-            m = VP_TOKEN.search(a.get('payStr') or '')
+            m = re.search(r"\[VP(-?\d+)\]", a.get('payStr') or '')
             if m:
                 bump(seats[name]['vp'], 'ship-entry', -int(m.group(1)))
             continue
@@ -355,21 +391,18 @@ def extract(log, meta, setup_html):
                 bump(seats[name]['vp'], 'pass-booster', value)
             continue
         if n.get('type') == 'notifyGainResource' and name in seats:
-            m = VP_TOKEN.search(a.get('gainStr') or '')
+            m = re.search(r"\[VP(-?\d+)\]", a.get('gainStr') or '')
             if not m:
                 continue
             value = int(m.group(1))
             prefix = a.get('prefix') or ''
             if 'Federation token' in log_text:
                 bump(seats[name]['vp'], 'federation-token', value)
-            elif prefix.startswith(('Round bonus', 'Faction bonus', 'Technology')):
-                if prefix.startswith('Round bonus'):
-                    bump(seats[name]['vp'], 'round-bonus', value)
-                elif prefix.startswith('Technology'):
-                    bump(seats[name]['vp'], 'technology', value)
-                else:
-                    bump(seats[name]['vp'], 'income', value)
-            elif prefix.startswith('Income'):
+            elif prefix.startswith('Round bonus'):
+                bump(seats[name]['vp'], 'round-bonus', value)
+            elif prefix.startswith('Technology'):
+                bump(seats[name]['vp'], 'technology', value)
+            elif prefix.startswith(('Income', 'Faction bonus')):
                 bump(seats[name]['vp'], 'income', value)
             elif not prefix:
                 bump(seats[name]['vp'], 'other', value)
@@ -382,7 +415,7 @@ def extract(log, meta, setup_html):
         if 'Faction bids' in log_text:
             if name in seats and (a.get('loss') or 0) > 0:
                 if seats[name]['bid_vp'] and seats[name]['vp'].get('auction') == -seats[name]['bid_vp']:
-                    raise ValueError('duplicate auction settlement for ' + name)
+                    raise ValueError('duplicate auction settlement for ' + str(name))
                 seats[name]['bid_vp'] = a['loss']
                 bump(seats[name]['vp'], 'auction', -a['loss'])
             continue
@@ -403,48 +436,35 @@ def extract(log, meta, setup_html):
         for j, value in enumerate(finals[name][:2]):
             bump(seat['vp'], f'final-{j + 1}', value)
         seat['ships'] = sorted(replay[name]['ships'])
-        seat['starting'] = [replay[name]['start'][i] for i in range(6)]
-        player = next(p for p in meta['players'] if p['playerName'] == name)
-        if int(player.get('factionCost') or 0) != seat['bid_vp']:
-            raise ValueError(seat['faction'] + ' auction bid does not match the official faction cost')
-        seat['tracks'] = list(player['researchData']['research'][0])
+        state = replay[name]
+        seat['starting'] = [state['start'][i] for i in range(6)]
+        seat['buildings'] = [state['bld'][i] for i in range(6)]
+        initial = list(INITIAL_RESEARCH[seat['faction']])
+        if (state['first_state'] and (state['first_move'] is None
+                                     or state['first_state'][0] < state['first_move'])
+                and state['first_state'][1] != initial):
+            raise ValueError(seat['faction'] + ' starting research differs from the faction board')
+        seat['tracks'] = [initial[i] + state['moves'][i] for i in range(6)]
         total = 10 + sum(seat['vp'].values())
         if total != seat['final_vp']:
             raise ValueError(f"{seat['faction']} ledger {total} != official {seat['final_vp']}")
         if seat['starting'] and sum(seat['starting']) <= 0:
             raise ValueError(seat['faction'] + ' has no starting buildings')
+        if sum(seat['buildings']) <= 0:
+            raise ValueError(seat['faction'] + ' has no round-one buildings')
         for i, value in enumerate(seat['tracks']):
             if not 0 <= value <= 5:
                 raise ValueError(f"{seat['faction']} research level out of range")
         if 100 > seat['final_vp'] + seat['bid_vp'] or seat['final_vp'] + seat['bid_vp'] > 500:
             raise ValueError(seat['faction'] + ' pre-bid score outside accepted range')
 
-    timeline, factions = timeline_seats(setup_html) if setup_html else (None, None)
-    for name, seat in seats.items():
-        state = replay[name]
-        if timeline:
-            if seat['faction'] not in timeline:
-                raise ValueError('setup page factions do not match the table')
-            seat['buildings'] = timeline[seat['faction']]
-        else:
-            seat['buildings'] = [state['bld'][i] for i in range(6)]
-        if sum(seat['buildings']) <= 0:
-            raise ValueError(seat['faction'] + ' has no round-one buildings')
-    if timeline and factions and sorted(s['faction'] for s in seats.values()) != sorted(factions):
-        raise ValueError('setup page faction set differs from the table')
-
-    game = {'table': str(meta['tableId']), 'ruleset': 'lost-fleet', 'finished': True,
+    game = {'table': str(table), 'ruleset': 'lost-fleet', 'finished': True,
             'rounds': 6, 'seats': []}
     for seat in seats.values():
         game['seats'].append({k: seat[k] for k in (
             'faction', 'final_vp', 'bid_vp', 'vp', 'starting', 'buildings',
             'tracks', 'ships', 'basic_count', 'advanced_count', 'federation_count')})
     return game
-
-
-def bump(ledger, key, value):
-    if value:
-        ledger[key] = ledger.get(key, 0) + value
 
 
 def polite_sleep(base):
@@ -462,12 +482,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, default=Path('data/bga-lost-fleet.json'))
     parser.add_argument('--report', type=Path, default=Path('data/bga-lost-fleet-report.json'))
-    parser.add_argument('--state', type=Path, default=Path('data/bga-lost-fleet-state.json'),
-                        help='attempted-table record used by --incremental')
+    parser.add_argument('--state', type=Path, default=Path('data/bga-lost-fleet-state.json'))
     parser.add_argument('--incremental', action='store_true',
-                        help='only attempt tables new since the last run, merging into --out')
-    parser.add_argument('--enumeration', type=Path, help='saved enumeration JSON to reuse')
+                        help='track open tables, finish watching ones, merge into --out')
     parser.add_argument('--tables', help='comma-separated subset of table ids')
+    parser.add_argument('--retry', action='store_true',
+                        help='re-attempt tables previously skipped as unavailable')
     parser.add_argument('--delay', type=float, default=3.0)
     parser.add_argument('--cookies', type=Path, default=Path('data/bga-cookies.txt'))
     parser.add_argument('--limit', type=int, help='extract at most N games (newest first)')
@@ -475,54 +495,64 @@ def main():
 
     session = Session(args.cookies, os.environ.get('BGA_USER'), os.environ.get('BGA_PASSWORD'))
     existing, state = [], {}
-    if args.incremental:
-        if args.out.exists():
-            existing = json.loads(args.out.read_text()).get('games', [])
-        if args.state.exists():
-            state = json.loads(args.state.read_text())
-        meta_games = enumerate_games(full=False)
-        have = {game['table'] for game in existing}
-        meta_games = [g for g in meta_games
-                      if str(g['tableId']) not in have and str(g['tableId']) not in state]
-        print(f'incremental: {len(existing)} games published, {len(meta_games)} new tables to try',
-              flush=True)
-    elif args.enumeration and args.enumeration.exists():
-        meta_games = json.loads(args.enumeration.read_text())
-        meta_games.sort(key=lambda g: -g['tableId'])
-        print(f'reusing enumeration of {len(meta_games)} games', flush=True)
-    else:
-        meta_games = enumerate_games()
-        Path('data').mkdir(exist_ok=True)
-        Path('data/bga-enumeration.json').write_text(json.dumps(meta_games))
-        print(f'enumerated {len(meta_games)} Lost Fleet games (two to four players)', flush=True)
+    if args.out.exists():
+        existing = json.loads(args.out.read_text()).get('games', [])
+    if args.state.exists():
+        state = json.loads(args.state.read_text())
     if args.tables:
         wanted = {int(t) for t in args.tables.split(',')}
-        meta_games = [g for g in meta_games if g['tableId'] in wanted]
+        meta_games = sorted(wanted, reverse=True)
+    else:
+        # Watch every open Lost Fleet table, newest discovery first, then
+        # settle any tracked table that has since finished.
+        watching = session.lobby()
+        for table, info in watching.items():
+            if info['max_player'] in (2, 3, 4) or not info['max_player']:
+                state.setdefault(str(table), 'watching')
+            else:
+                state.pop(str(table), None)
+        meta_games = []
+        for table in sorted((int(k) for k, v in state.items() if v == 'watching'), reverse=True):
+            infos = session.table_info(table)
+            status = str(infos.get('table_status') or infos.get('status') or '')
+            if status in ('archive', 'finished', 'gameover'):
+                state[str(table)] = 'settling'
+                meta_games.append(table)
+            elif status in ('open', 'asyncopen', 'realtimeopen', 'playing', 'started'):
+                continue
+            else:
+                state[str(table)] = 'skipped:table status ' + status
+        candidates = [t for t, v in state.items()
+                      if v.startswith('skipped:archive log unavailable')]
+        if args.retry:
+            for t in candidates:
+                state[str(t)] = 'watching' if False else state[str(t)]  # retried below
+            retry_ids = sorted((int(t) for t in candidates), reverse=True)
+            meta_games = sorted(set(meta_games) | set(retry_ids), reverse=True)
+        print(f'watching {sum(1 for v in state.values() if v == "watching")} open tables; '
+              f'{len(meta_games)} tables to try this run', flush=True)
+    have = {game['table'] for game in existing}
     if args.limit:
         meta_games = meta_games[:args.limit]
 
     games, report, failures = [], [], 0
-    for index, meta in enumerate(meta_games):
-        table = meta['tableId']
+    for index, table in enumerate(meta_games):
         entry = {'table': table, 'status': 'ok'}
         try:
-            log = json.loads(session.post(LOGS, {'table': table, 'translated': 'true'}))
-            if log.get('status') != 1:
-                raise ValueError('archive log unavailable')
-            setup_html = None
-            try:
-                status, _, raw = http(SETUP + str(table), timeout=30)
-                if status == 200 and FLIGHT.search(raw.decode('utf-8', 'replace')):
-                    setup_html = raw.decode('utf-8', 'replace')
-            except Exception:
-                setup_html = None
-            games.append(extract(log, meta, setup_html))
+            infos = session.table_info(table)
+            log = session.fetch_log(table)
+            game = extract(table, log, infos)
+            if game['table'] in have:
+                entry['status'] = 'skipped'
+                entry['reason'] = 'already published'
+            else:
+                games.append(game)
+                state[str(table)] = 'ok'
         except Exception as error:
             entry['status'] = 'skipped'
             entry['reason'] = str(error)[:200]
+            state[str(table)] = 'skipped:' + entry['reason'][:120]
             failures += 1
-        if args.incremental:
-            state[str(table)] = entry['status'] + (':' + entry['reason'] if 'reason' in entry else '')
         report.append(entry)
         done = index + 1
         print(f"[{done}/{len(meta_games)}] {table} {entry['status']}"
@@ -530,18 +560,14 @@ def main():
         if done < len(meta_games):
             polite_sleep(args.delay)
 
-    if args.incremental:
-        merged = {game['table']: game for game in existing}
-        for game in games:
-            merged.setdefault(game['table'], game)
-        payload = {'schema_version': 1, 'games': list(merged.values())}
-    else:
-        payload = {'schema_version': 1, 'games': games}
+    merged = {game['table']: game for game in existing}
+    for game in games:
+        merged.setdefault(game['table'], game)
+    payload = {'schema_version': 1, 'games': list(merged.values())}
     if payload['games']:
         normalize(payload)  # fail closed: the published file always validates
     atomic_write(args.out, json.dumps(payload, indent=1))
-    if args.incremental:
-        atomic_write(args.state, json.dumps(state, indent=1))
+    atomic_write(args.state, json.dumps(state, indent=1))
     atomic_write(args.report, json.dumps({
         'extracted': len(games), 'skipped': failures, 'checked_at': time.strftime('%Y-%m-%dT%H:%M:%S'),
         'games': report}, indent=1))
