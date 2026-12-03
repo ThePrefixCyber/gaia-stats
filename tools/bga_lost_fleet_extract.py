@@ -490,8 +490,6 @@ def main():
     parser.add_argument('--out', type=Path, default=Path('data/bga-lost-fleet.json'))
     parser.add_argument('--report', type=Path, default=Path('data/bga-lost-fleet-report.json'))
     parser.add_argument('--state', type=Path, default=Path('data/bga-lost-fleet-state.json'))
-    parser.add_argument('--incremental', action='store_true',
-                        help='track open tables, finish watching ones, merge into --out')
     parser.add_argument('--tables', help='comma-separated subset of table ids')
     parser.add_argument('--retry', action='store_true',
                         help='re-attempt tables previously skipped as unavailable')
