@@ -228,8 +228,10 @@ class Session:
         raw = self.call(LOGS, {'table': str(table), 'translated': 'true'})
         result = json.loads(raw.decode('utf-8', 'replace'))
         if str(result.get('status')) != '1':
-            raise RuntimeError('archive log unavailable: '
-                               + str(result.get('error'))[:80])
+            error = str(result.get('error') or '')
+            if 'reached a limit' in error:
+                raise ReplayLimit('BGA replay generation limit reached')
+            raise RuntimeError('archive log unavailable: ' + error[:80])
         return result['data']
 
 
