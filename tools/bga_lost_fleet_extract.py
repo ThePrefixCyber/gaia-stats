@@ -545,6 +545,24 @@ def main():
 
     games, report, failures = [], [], 0
     limit_walls = 0
+
+    def persist():
+        """Publish after every table: long recovery runs stay incremental,
+        and a kill or crash never discards finished work."""
+        merged = {game['table']: game for game in existing}
+        for game in games:
+            merged.setdefault(game['table'], game)
+        payload = {'schema_version': 1, 'games': list(merged.values())}
+        if payload['games']:
+            normalize(payload)  # fail closed: the published file always validates
+        atomic_write(args.out, json.dumps(payload, indent=1))
+        atomic_write(args.state, json.dumps(state, indent=1))
+        atomic_write(args.report, json.dumps({
+            'extracted': len(games), 'skipped': failures,
+            'checked_at': time.strftime('%Y-%m-%dT%H:%M:%S'),
+            'games': report}, indent=1))
+        return len(payload['games'])
+
     for index, table in enumerate(meta_games):
         entry = {'table': table, 'status': 'ok'}
         # Newly watched tables must stay retryable on hosts that run without
@@ -612,22 +630,13 @@ def main():
         done = index + 1
         print(f"[{done}/{len(meta_games)}] {table} {entry['status']}"
               + (' ' + entry['reason'] if 'reason' in entry else ''), flush=True)
+        persist()
         if done < len(meta_games):
             polite_sleep(args.delay)
 
-    merged = {game['table']: game for game in existing}
-    for game in games:
-        merged.setdefault(game['table'], game)
-    payload = {'schema_version': 1, 'games': list(merged.values())}
-    if payload['games']:
-        normalize(payload)  # fail closed: the published file always validates
-    atomic_write(args.out, json.dumps(payload, indent=1))
-    atomic_write(args.state, json.dumps(state, indent=1))
-    atomic_write(args.report, json.dumps({
-        'extracted': len(games), 'skipped': failures, 'checked_at': time.strftime('%Y-%m-%dT%H:%M:%S'),
-        'games': report}, indent=1))
+    published = persist()
     print(f"done: {len(games)} games validated, {failures} skipped, "
-          f"{len(payload['games'])} published", flush=True)
+          f"{published} published", flush=True)
 
 
 if __name__ == '__main__':

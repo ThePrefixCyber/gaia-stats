@@ -9,7 +9,10 @@ User=gaia-stats
 Group=gaia-stats
 WorkingDirectory=/opt/gaia-stats
 EnvironmentFile=/etc/gaia-stats/bga.env
-ExecStart=/opt/gaia-stats/.venv/bin/python tools/bga_lost_fleet_extract.py --out /var/lib/gaia-stats/bga-supplement/bga-lost-fleet.json --state /var/lib/gaia-stats/bga-supplement/bga-lost-fleet-state.json --report /var/lib/gaia-stats/bga-supplement/bga-lost-fleet-report.json --cookies /var/lib/gaia-stats/bga-supplement/bga-cookies.txt --delay 2
+# --retry also re-attempts cold-storage tables: each cycle settles newly
+# finished tables first (newest ids), then keeps recovering the old backlog.
+# This single service is the only writer of the supplement files.
+ExecStart=/opt/gaia-stats/.venv/bin/python tools/bga_lost_fleet_extract.py --retry --out /var/lib/gaia-stats/bga-supplement/bga-lost-fleet.json --state /var/lib/gaia-stats/bga-supplement/bga-lost-fleet-state.json --report /var/lib/gaia-stats/bga-supplement/bga-lost-fleet-report.json --cookies /var/lib/gaia-stats/bga-supplement/bga-cookies.txt --delay 2
 # BGA throttles replay generation; the extractor backs off 15/30/45 minutes
 # per throttled table, so a healthy run can take hours. Keep a bound for true
 # hangs, but never kill a run merely for waiting out the quota.
