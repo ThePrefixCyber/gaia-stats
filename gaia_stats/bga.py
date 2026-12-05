@@ -7,10 +7,11 @@ from threading import Lock
 from .chart_groups import STRUCTURE_ORDER
 from .openings import DIMENSIONS, SHIPS
 
-MAX_BYTES = 4 * 1024 * 1024
-# Bulk extraction is the working mode; the two-game pilot scope was widened
-# after the automated extractor validated every ledger against official scores.
-MAX_GAMES = 400
+MAX_BYTES = 16 * 1024 * 1024
+# Bulk extraction is the working mode; the cap is only a runaway-growth
+# guard. The full Lost Fleet universe is hundreds of tables and grows
+# slowly, so keep the ceiling far above it.
+MAX_GAMES = 5000
 FACTIONS = frozenset('ambas baltaks bescods darkanians firaks geodens gleens hadsch-hallas itars ivits lantids moweyds nevlas space-giants taklons terrans tinkeroids xenos'.split())
 TABLE = re.compile(r'[1-9][0-9]{5,11}\Z')
 KEYS = frozenset('charging ship-entry round-bonus federation-token pass-booster pass-technology other technology final-1 final-2 research resources auction income'.split())

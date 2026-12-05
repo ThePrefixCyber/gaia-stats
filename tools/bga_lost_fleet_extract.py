@@ -539,12 +539,25 @@ def main():
             meta_games = sorted(set(meta_games) | set(retry_ids), reverse=True)
         print(f'watching {sum(1 for v in state.values() if v == "watching")} open tables; '
               f'{len(meta_games)} tables to try this run', flush=True)
+    # BGA enforces a daily replay quota. After a refusal, no archive/log
+    # calls are made for six hours; lobby and table-info watching continues
+    # because those endpoints are not replay-limited.
+    cooldown_path = args.state.with_suffix('.cooldown')
+    try:
+        cooling_until = float(cooldown_path.read_text().strip())
+    except (OSError, ValueError):
+        cooling_until = 0.0
+    if cooling_until > time.time() and meta_games:
+        print('replay-limit cooldown until '
+              + time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(cooling_until))
+              + f'; skipping archive work for {len(meta_games)} tables', flush=True)
+        meta_games = []
+
     have = {game['table'] for game in existing}
     if args.limit:
         meta_games = meta_games[:args.limit]
 
     games, report, failures = [], [], 0
-    limit_walls = 0
 
     def persist():
         """Publish after every table: long recovery runs stay incremental,
@@ -573,6 +586,10 @@ def main():
             infos = session.table_info(table)
             log = session.fetch_log(table)
             game = extract(table, log, infos)
+            # Validate each game on its own: a game the batch publish would
+            # reject becomes an ordinary skip here instead of crash-looping
+            # the run and burning fresh replay quota on it every cycle.
+            normalize({'schema_version': 1, 'games': [game]})
             if game['table'] in have:
                 entry['status'] = 'skipped'
                 entry['reason'] = 'already published'
@@ -580,45 +597,21 @@ def main():
                 games.append(game)
                 state[str(table)] = 'ok'
         except ReplayLimit:
-            # BGA throttles on-demand replay generation. The state file keeps
-            # every unfinished table re-attemptable, so back off politely and
-            # stop the run after escalating walls; the next scheduled cycle
-            # resumes where this one stopped.
-            limit_walls += 1
-            if limit_walls > 3:
-                print(f'[{index + 1}/{len(meta_games)}] {table} postponed: '
-                      f'replay limit; stopping this run, '
-                      f'{len(meta_games) - index} tables left for later', flush=True)
-                report.append({'table': table, 'status': 'postponed',
-                               'reason': 'BGA replay limit'})
-                break
-            wait = 15 * 60 * limit_walls
+            # BGA applies a daily replay quota. Do not retry within the run:
+            # refused calls help nobody, so stop archive work immediately
+            # and stay off the limited endpoints for six hours. The state
+            # file keeps every unfinished table re-attemptable.
+            entry['status'] = 'postponed'
+            entry['reason'] = 'BGA replay limit'
+            state[str(table)] = ('settling' if watched
+                                 else 'skipped:archive log unavailable: replay limit')
+            until = time.time() + 6 * 3600
+            atomic_write(cooldown_path, str(until))
             print(f'[{index + 1}/{len(meta_games)}] {table} replay limit; '
-                  f'backing off {wait // 60} minutes', flush=True)
-            time.sleep(wait)
-            entry = {'table': table, 'status': 'ok'}
-            try:
-                infos = session.table_info(table)
-                log = session.fetch_log(table)
-                game = extract(table, log, infos)
-                if game['table'] in have:
-                    entry['status'] = 'skipped'
-                    entry['reason'] = 'already published'
-                else:
-                    games.append(game)
-                    state[str(table)] = 'ok'
-            except ReplayLimit:
-                entry['status'] = 'postponed'
-                entry['reason'] = 'BGA replay limit'
-                state[str(table)] = ('settling' if watched
-                                     else 'skipped:archive log unavailable: replay limit')
-            except Exception as error:
-                entry['status'] = 'skipped'
-                entry['reason'] = str(error)[:200]
-                transient = watched and str(error).startswith('archive log unavailable')
-                state[str(table)] = ('settling' if transient
-                                     else 'skipped:' + entry['reason'][:120])
-                failures += 1
+                  f'pausing archive work for 6 hours', flush=True)
+            report.append(entry)
+            persist()
+            break
         except Exception as error:
             entry['status'] = 'skipped'
             entry['reason'] = str(error)[:200]
