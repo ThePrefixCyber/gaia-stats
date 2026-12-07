@@ -82,7 +82,7 @@ async function catalog(preserve=''){
 }
 function getWorker(){
  if(worker)return worker;
- worker=new Worker('/cohort/opening-explorer-worker.js');
+ worker=new Worker('/cohort/opening-explorer-worker.js?v=hierarchy-1');
  worker.onmessage=({data:m})=>{
   if(m.token!==token||m.request!==undefined&&m.request!==request)return;
   if(m.type==='loaded'){metadata=m;refreshView();return;}
@@ -139,23 +139,34 @@ function drill(id){
  path.push(id);page=0;refreshView();
 }
 function retreat(depth){path=path.slice(0,depth);page=0;refreshView();}
-function label(cell,key){return cell.other?('+'+counter(cell.other)+' more groups'):caption(key,metadata.dictionaries[key]?.[cell.id],faction);}
+const countNames={basic:'basic tech tile',advanced:'advanced tech tile',tracks:'total research level',ships:'ship',federations:'federation'};
+function label(cell){
+ if(cell.other)return '+'+counter(cell.other)+' more groups';
+ if(cell.end)return 'No more buildings';
+ if(cell.count!==undefined)return counter(cell.count)+' '+countNames[cell.dimension]+(cell.count===1?'':'s');
+ return cell.dimension?caption(cell.dimension,cell.value,faction):'Exact opening';
+}
+function groupTitle(key,kind){
+ if(kind==='identity'&&key==='tracks')return 'Levels by research track';
+ if(kind==='identity'&&key==='federations')return 'Federation tiles';
+ return names[key];
+}
 function updateScreen(){
  const {total,items,groupCount}=view, nav=$('breadcrumbs'), active=viewKeys();
  nav.replaceChildren(path.length?button('All openings',()=>retreat(0)):text('strong','All openings'));
- path.forEach((id,i)=>{
-  const name=caption(active[i],metadata.dictionaries[active[i]]?.[id],faction);
+ view.crumbs.forEach((cell,i)=>{
+  const name=label(cell);
   nav.append(text('span','›'),i+1===path.length?Object.assign(text('span',name),{className:'current'}):button(name,()=>retreat(i+1)));
  });
  const stats=counter(total.samples)+' player-game observations' +(total.scoreN?' · '+format(total)+' average final VP':'');
- $('status').textContent=!total.samples?'No observations match these filters.':stats+(view.dimension?' · '+names[view.dimension]:'');
+ $('status').textContent=!total.samples?'No observations match these filters.':stats+(view.dimension?' · '+groupTitle(view.dimension,view.kind):'');
  const coverage=active.map(key=>names[key]+': '+counter(metadata.coverage?.[key]??0)+' / '+counter(metadata.total));
  $('coverage').textContent=coverage.length?'Recorded in this cohort · '+coverage.join(' · '):'Enable a category to compare openings.';
  $('details').hidden=!groupCount;
- $('dimension-heading').textContent=names[view.dimension]||'Opening';
+ $('dimension-heading').textContent=groupTitle(view.dimension,view.kind)||'Opening';
  $('page-info').textContent=groupCount?('Groups '+counter(page*50+1)+'–'+counter(page*50+items.length)+' of '+counter(groupCount)):'';
  $('groups').replaceChildren(...items.map(cell=>{
-  const tr=text('tr',''), td=text('td','');td.append(button(label(cell,view.dimension),()=>drill(cell.id)));
+  const tr=text('tr',''), td=text('td','');td.append(button(label(cell),()=>drill(cell.id)));
   tr.append(td,text('td',counter(cell.samples)),text('td',format(cell)));return tr;
  }));
  $('previous').disabled=page<=0;$('next').disabled=page>=view.lastPage;
@@ -233,10 +244,10 @@ function truncate(label,width){
  }
  return lo?label.slice(0,lo)+'…':'';
 }
-function drawLabel(cell,key,x,y,w,h,canScore){
+function drawLabel(cell,x,y,w,h,canScore){
  if(w<15||h<10)return;
- const value=metadata?.dictionaries[key]?.[cell.id];
- const badges=cell.other||!key?[]:(window.GaiaExplorerIcons?.badges(key,value,faction)||[]);
+ const badges=cell.other||!cell.dimension?[]:
+  (window.GaiaExplorerIcons?.badges(cell.dimension,cell.value,faction)||[]);
  const score=canScore&&cell.scoreN&&h>=40&&w>=45?format(cell)+' VP':'';
  ctx.save();ctx.beginPath();ctx.rect(x+1,y+1,w-2,h-2);ctx.clip();
  ctx.textAlign='center';ctx.textBaseline='middle';
@@ -267,7 +278,7 @@ function drawLabel(cell,key,x,y,w,h,canScore){
   }
  }else if(w>=24){
   ctx.font='650 '+(h>=27?12:9)+'px system-ui';
-  const labelText=key?label(cell,key):'Exact opening';
+  const labelText=label(cell);
   const short=truncate(labelText,w-8);
   if(short)ink(short,x+w/2,y+(h-(score?14:0))/2);
  }
@@ -289,24 +300,28 @@ function paint(){
  }
  ctx.setTransform(scale,0,0,scale,0,0);ctx.clearRect(0,0,w,h);
  if(!view?.total.samples)return;
- const {chart,dimension,total}=view,active=viewKeys();
+ const {chart,dimension,total,crumbs}=view;
  if(!dimension){
-  const rect={cell:total,x:0,y:0,w,h};fill(rect);
-  const last=path.length-1;
-  if(last>=0)drawLabel({...total,id:path[last]},active[last],0,0,w,h,true);
-  else drawLabel(total,null,0,0,w,h,true);
+  fill({cell:total,x:0,y:0,w,h});
+  let selected=crumbs.at(-1);
+  if(selected?.dimension==='buildings'&&selected.value!==null){
+   const value=[0,0,0,0,0,0];
+   for(const c of crumbs)if(c.dimension==='buildings'&&c.value)c.value.forEach((n,i)=>value[i]+=n);
+   selected={dimension:'buildings',value};
+  }
+  drawLabel({...total,...selected},0,0,w,h,true);
   return;
  }
  tiles=partition(chart,0,0,w,h);
- function draw(rect,depth){
+ function draw(rect){
   const {x,y,w,h,cell}=rect;fill(rect);
-  if(cell.children?.length&&w>=72&&h>=115){
-   const band=Math.min(64,Math.max(42,h*.24));
-   drawLabel(cell,active[depth],x,y,w,band,true);
-   for(const child of partition(cell.children,x+2,y+band,w-4,h-band-2))draw(child,depth+1);
-  }else drawLabel(cell,active[depth],x,y,w,h,true);
+  if(cell.children?.length&&w>=72&&h>=92){
+   const band=Math.min(46,Math.max(31,h*.15));
+   drawLabel(cell,x,y,w,band,true);
+   for(const child of partition(cell.children,x+2,y+band,w-4,h-band-2))draw(child);
+  }else drawLabel(cell,x,y,w,h,true);
  }
- for(const rect of tiles)draw(rect,path.length);
+ for(const rect of tiles)draw(rect);
 }
 const host=$('canvas-host'),tip=$('tooltip');
 function hideTooltip(){tip.hidden=true;}
@@ -319,7 +334,7 @@ canvas.onpointermove=event=>{
  const {x,y,entry}=hit(event);
  if(!entry){hideTooltip();return;}
  const group=entry.cell;
- tip.textContent=label(group,view.dimension)+' · '+counter(group.samples)+' observations'+(group.scoreN?' · '+format(group)+' avg. final VP':'');
+ tip.textContent=label(group)+' · '+counter(group.samples)+' observations'+(group.scoreN?' · '+format(group)+' avg. final VP':'');
  tip.hidden=false;
  tip.style.left=Math.max(0,Math.min(x+8,host.clientWidth-tip.offsetWidth-4))+'px';
  tip.style.top=Math.max(0,Math.min(y+9,host.clientHeight-tip.offsetHeight-4))+'px';

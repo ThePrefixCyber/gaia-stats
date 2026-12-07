@@ -135,12 +135,21 @@ class OpeningExplorerBrowser(unittest.TestCase):
         self.ready()
         self.assertEqual(self.order()[0], 'tracks')
         self.assertEqual(self.page.locator('#dimension-heading').inner_text(), 'Research tracks')
-        self.assertIn('of 211', self.page.locator('#page-info').inner_text())
+        self.page.get_by_role('button', name='5 total research levels').click(); self.ready()
+        self.assertEqual(self.page.locator('#dimension-heading').inner_text(), 'Levels by research track')
+        self.assertIn('of 48', self.page.locator('#page-info').inner_text())
+        self.page.get_by_role('button', name='All openings').click(); self.ready()
+        self.page.get_by_role('button', name='Move Basic tech tiles earlier').click(); self.ready()
+        self.page.get_by_role('button', name='Move Basic tech tiles earlier').click(); self.ready()
+        self.page.get_by_role('button', name='2 basic tech tiles', exact=True).click(); self.ready()
+        self.assertIn('of 81', self.page.locator('#page-info').inner_text())
         self.page.locator('#next').click(); self.ready()
-        self.assertIn('Groups 51–100', self.page.locator('#page-info').inner_text())
+        self.assertIn('Groups 51–81', self.page.locator('#page-info').inner_text())
         self.page.locator('#groups button').last.click(); self.ready()
         self.assertTrue(self.page.locator('#breadcrumbs .current').inner_text())
-        for _ in range(5):
+        for _ in range(17):
+            if self.page.locator('#details').is_hidden():
+                break
             self.page.locator('#groups button').first.click(); self.ready()
         self.assertTrue(self.page.locator('#details').is_hidden())
         self.assertIn('average final VP', self.page.locator('#status').inner_text())
@@ -173,10 +182,28 @@ class OpeningExplorerBrowser(unittest.TestCase):
         self.assertLess(p95, 250)
         self.assertEqual(len(self.api_calls), 1)
         self.page.reload(); self.ready()
-        self.assertEqual(self.order()[0], 'tracks')
+        self.assertEqual(self.order()[0], 'basic')
         screenshot=os.environ.get('EXPLORER_DESKTOP_SCREENSHOT')
         if screenshot:
             self.page.screenshot(path=screenshot,full_page=False)
+
+    def test_federation_counts_preserve_unknown_and_skip_zero(self):
+        self.open('?ruleset=lost-fleet')
+        for dimension in ('basic','advanced','tracks','ships'):
+            self.page.locator(f'[data-key={dimension}] input').uncheck();self.ready()
+        for _ in range(5):
+            self.page.get_by_role('button', name='Move Federations earlier').click();self.ready()
+        self.assertEqual(self.page.locator('#groups button').all_inner_texts(),
+                         ['0 federations','1 federation','2 federations','Not recorded'])
+        self.page.get_by_role('button', name='0 federations', exact=True).click();self.ready()
+        self.assertEqual(self.page.locator('#dimension-heading').inner_text(), 'Buildings')
+        self.page.get_by_role('button', name='All openings').click();self.ready()
+        self.page.get_by_role('button', name='2 federations', exact=True).click();self.ready()
+        self.assertEqual(self.page.locator('#dimension-heading').inner_text(), 'Federation tiles')
+        self.page.locator('#groups button').first.click();self.ready()
+        self.assertEqual(self.page.locator('#dimension-heading').inner_text(), 'Buildings')
+        self.assertEqual(self.page.locator('#breadcrumbs span.current').count(), 1)
+        self.assertNotIn('Not recorded', self.page.locator('#breadcrumbs').inner_text())
 
     def test_phone_touch_drag_moves_a_category(self):
         context = self.browser.new_context(viewport={'width': 390, 'height': 844}, has_touch=True,
