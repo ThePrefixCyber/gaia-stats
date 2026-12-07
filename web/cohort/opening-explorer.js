@@ -3,10 +3,11 @@
 const $=id=>document.getElementById(id);
 const names={buildings:'Buildings',basic:'Basic tech tiles',advanced:'Advanced tech tiles',tracks:'Research tracks',ships:'Ships',federations:'Federations'};
 const keys=Object.keys(names), params=new URLSearchParams(location.search), form=$('filters');
+const label=cell=>window.GaiaExplorerIcons.groupLabel(cell,faction);
+let tableSort=null, revealGroups=false;
 const number=new Intl.NumberFormat(), scoreFormat=new Intl.NumberFormat(undefined,{minimumFractionDigits:1,maximumFractionDigits:1});
 const counter=v=>number.format(v), mean=g=>g.scoreN?g.scoreSum/g.scoreN:null;
 const format=g=>mean(g)===null?'—':scoreFormat.format(mean(g));
-const caption=(key,v,f)=>window.GaiaExplorerIcons?.describe(key,v,f)??(v==null?'Not recorded':String(v));
 let saved={};try{saved=JSON.parse(sessionStorage.getItem('gaia-opening-controls')||'{}')||{};}catch{}
 let order=Array.isArray(saved.order)&&saved.order.length===6&&new Set(saved.order).size===6&&saved.order.every(key=>keys.includes(key))?saved.order:keys.slice();
 let enabled=new Set(Array.isArray(saved.enabled)?saved.enabled.filter(key=>keys.includes(key)):keys), path=[], page=0;
@@ -82,7 +83,7 @@ async function catalog(preserve=''){
 }
 function getWorker(){
  if(worker)return worker;
- worker=new Worker('/cohort/opening-explorer-worker.js?v=hierarchy-1');
+ worker=new Worker('/cohort/opening-explorer-worker.js?v=hierarchy-2');
  worker.onmessage=({data:m})=>{
   if(m.token!==token||m.request!==undefined&&m.request!==request)return;
   if(m.type==='loaded'){metadata=m;refreshView();return;}
@@ -132,25 +133,53 @@ function load(){
 function refreshView(){
  if(!metadata)return;
  $('plot').setAttribute('aria-busy','true');hideTooltip();
- getWorker().postMessage({type:'view',token,request:++request,order:viewKeys(),path,page});
+ getWorker().postMessage({type:'view',token,request:++request,order:viewKeys(),path,page,tableSort,faction});
 }
-function drill(id){
- if(id===null){$('details').scrollIntoView({block:'nearest'});$('next').focus({preventScroll:true});return;}
- path.push(id);page=0;refreshView();
+function drill(id){return drillPath([id]);}
+function showGroups(){
+ $('details').scrollIntoView({block:'nearest'});
+ $('groups').querySelector('button')?.focus({preventScroll:true});
+}
+function drillPath(ids){
+ if(!ids.length)return;
+ if(ids.at(-1)===null){
+  if(ids.length===1)return showGroups();
+  ids=ids.slice(0,-1);
+  revealGroups=true;
+ }
+ path.push(...ids);page=0;refreshView();
 }
 function retreat(depth){path=path.slice(0,depth);page=0;refreshView();}
-const countNames={basic:'basic tech tile',advanced:'advanced tech tile',tracks:'total research level',ships:'ship',federations:'federation'};
-function label(cell){
- if(cell.other)return '+'+counter(cell.other)+' more groups';
- if(cell.end)return 'No more buildings';
- if(cell.count!==undefined)return counter(cell.count)+' '+countNames[cell.dimension]+(cell.count===1?'':'s');
- return cell.dimension?caption(cell.dimension,cell.value,faction):'Exact opening';
+const shortBuildingNames=['Mine','TS','RL','PI','AC1','AC2'];
+const buildingSummary=value=>value?.map((n,i)=>({n,i})).reverse()
+ .filter(({n})=>n>0).map(({n,i})=>n+' '+(i===0&&n!==1?'Mines':shortBuildingNames[i])).join(', ')||'No buildings';
+function tooltipLabel(cell,parts){
+ const tail=parts.at(-1);
+ if(cell.other)return label(cell);
+ const exact=parts.findLast(c=>c.exactBuildings)?.exactBuildings;
+ if(exact)return cell.dimension==='buildings'?buildingSummary(exact):
+  label(cell)+' · '+buildingSummary(exact);
+ if(cell.dimension==='buildings'&&cell.value!==null){
+  const prefix=[0,0,0,0,0,0];
+  for(const c of parts)if(c.dimension==='buildings'&&c.kind==='building'&&c.value)
+   c.value.forEach((n,i)=>prefix[i]+=n);
+  if(tail.family!==undefined)return label(cell)+' · building group';
+  if(prefix.some(Boolean))return buildingSummary(prefix)+(cell.end?'':' · building group');
+ }
+ return label(cell);
 }
 function groupTitle(key,kind){
  if(kind==='identity'&&key==='tracks')return 'Levels by research track';
  if(kind==='identity'&&key==='federations')return 'Federation tiles';
  return names[key];
 }
+function sortTable(key){
+ const reverse=key==='label'?1:-1;
+ tableSort={key,direction:tableSort?.key===key?-tableSort.direction:reverse};
+ page=0;refreshView();
+}
+for(const heading of document.querySelectorAll('th[data-sort]'))
+ heading.querySelector('button').onclick=()=>sortTable(heading.dataset.sort);
 function updateScreen(){
  const {total,items,groupCount}=view, nav=$('breadcrumbs'), active=viewKeys();
  nav.replaceChildren(path.length?button('All openings',()=>retreat(0)):text('strong','All openings'));
@@ -164,12 +193,17 @@ function updateScreen(){
  $('coverage').textContent=coverage.length?'Recorded in this cohort · '+coverage.join(' · '):'Enable a category to compare openings.';
  $('details').hidden=!groupCount;
  $('dimension-heading').textContent=groupTitle(view.dimension,view.kind)||'Opening';
+ for(const heading of document.querySelectorAll('th[data-sort]')){
+  if(heading.dataset.sort===tableSort?.key)heading.setAttribute('aria-sort',tableSort.direction===1?'ascending':'descending');
+  else heading.removeAttribute('aria-sort');
+ }
  $('page-info').textContent=groupCount?('Groups '+counter(page*50+1)+'–'+counter(page*50+items.length)+' of '+counter(groupCount)):'';
  $('groups').replaceChildren(...items.map(cell=>{
   const tr=text('tr',''), td=text('td','');td.append(button(label(cell),()=>drill(cell.id)));
   tr.append(td,text('td',counter(cell.samples)),text('td',format(cell)));return tr;
  }));
  $('previous').disabled=page<=0;$('next').disabled=page>=view.lastPage;
+ if(revealGroups){revealGroups=false;showGroups();}
  $('plot').setAttribute('aria-busy','false');queuePaint();
 }
 $('previous').onclick=()=>{page--;refreshView();};
@@ -244,10 +278,10 @@ function truncate(label,width){
  }
  return lo?label.slice(0,lo)+'…':'';
 }
-function drawLabel(cell,x,y,w,h,canScore){
+function drawLabel(cell,x,y,w,h,canScore,leaf=false){
  if(w<15||h<10)return;
  const badges=cell.other||!cell.dimension?[]:
-  (window.GaiaExplorerIcons?.badges(cell.dimension,cell.value,faction)||[]);
+  (window.GaiaExplorerIcons?.badges(cell.dimension,leaf?(cell.exactBuildings??cell.value):cell.value,faction)||[]);
  const score=canScore&&cell.scoreN&&h>=40&&w>=45?format(cell)+' VP':'';
  ctx.save();ctx.beginPath();ctx.rect(x+1,y+1,w-2,h-2);ctx.clip();
  ctx.textAlign='center';ctx.textBaseline='middle';
@@ -305,42 +339,59 @@ function paint(){
   fill({cell:total,x:0,y:0,w,h});
   let selected=crumbs.at(-1);
   if(selected?.dimension==='buildings'&&selected.value!==null){
-   const value=[0,0,0,0,0,0];
-   for(const c of crumbs)if(c.dimension==='buildings'&&c.value)c.value.forEach((n,i)=>value[i]+=n);
-   selected={dimension:'buildings',value};
+   const value=crumbs.findLast(c=>c.exactBuildings)?.exactBuildings??[0,0,0,0,0,0];
+   // Exact terminal paths can include an explicit stop or skip it.
+   if(!value.some(Boolean))
+    for(const c of crumbs)if(c.dimension==='buildings'&&c.value)c.value.forEach((n,i)=>value[i]+=n);
+   selected={dimension:'buildings',value,exactBuildings:value};
   }
-  drawLabel({...total,...selected},0,0,w,h,true);
+  const cell={...total,...selected};
+  tiles=[{cell,x:0,y:0,w,h,ids:[],parts:[]}];
+  drawLabel(cell,0,0,w,h,true,true);
   return;
  }
- tiles=partition(chart,0,0,w,h);
- function draw(rect){
-  const {x,y,w,h,cell}=rect;fill(rect);
-  if(cell.children?.length&&w>=72&&h>=92){
-   const band=Math.min(46,Math.max(31,h*.15));
-   drawLabel(cell,x,y,w,band,true);
-   for(const child of partition(cell.children,x+2,y+band,w-4,h-band-2))draw(child);
-  }else drawLabel(cell,x,y,w,h,true);
+ // Sibling gutters separate groups; a parent's caption bar and visible frame
+ // surround all of its children even when their score colors match.
+ function draw(rect,ids=[],parts=[]){
+  const {cell}=rect,depth=ids.length,gap=depth===0?3:1.5;
+  if(rect.w<=gap*2||rect.h<=gap*2)return;
+  const x=rect.x+gap,y=rect.y+gap,w=rect.w-gap*2,h=rect.h-gap*2;
+  const nextIds=[...ids,cell.id],nextParts=[...parts,cell];
+  tiles.push({cell,x,y,w,h,ids:nextIds,parts:nextParts});
+  if(cell.children?.length&&w>=50&&h>=57){
+   const band=Math.min(32,Math.max(22,h*.12)), rim=depth===0?4:2.5;
+   ctx.fillStyle=depth===0?'#122f49':'#4a6480';ctx.fillRect(x,y,w,h);
+   drawLabel(cell,x+rim,y,w-rim*2,band,false);
+   ctx.fillStyle='#e7eef5';ctx.fillRect(x+rim,y+band,w-rim*2,h-band-rim);
+   for(const child of partition(cell.children,x+rim,y+band,w-rim*2,h-band-rim))
+    draw(child,nextIds,nextParts);
+  }else{
+   fill({cell,x,y,w,h});
+   drawLabel(cell,x,y,w,h,true,true);
+  }
  }
- for(const rect of tiles)draw(rect);
+ for(const rect of partition(chart,0,0,w,h))draw(rect);
 }
-const host=$('canvas-host'),tip=$('tooltip');
-function hideTooltip(){tip.hidden=true;}
+const host=$('canvas-host'),tip=$('tooltip'),outline=$('hover-outline');
+function hideTooltip(){tip.hidden=true;outline.hidden=true;}
 function hit(event){
  const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top;
- return {x,y,entry:tiles.find(t=>x>=t.x&&x<t.x+t.w&&y>=t.y&&y<t.y+t.h)};
+ return {x,y,entry:tiles.findLast(t=>x>=t.x&&x<t.x+t.w&&y>=t.y&&y<t.y+t.h)};
 }
 canvas.onpointermove=event=>{
  if(!view||$('plot').getAttribute('aria-busy')==='true')return;
  const {x,y,entry}=hit(event);
  if(!entry){hideTooltip();return;}
  const group=entry.cell;
- tip.textContent=label(group)+' · '+counter(group.samples)+' observations'+(group.scoreN?' · '+format(group)+' avg. final VP':'');
+ tip.textContent=tooltipLabel(group,[...view.crumbs,...entry.parts])+' · '+counter(group.samples)+' observations'+(group.scoreN?' · '+format(group)+' avg. final VP':'');
  tip.hidden=false;
+ Object.assign(outline.style,{left:entry.x+'px',top:entry.y+'px',width:entry.w+'px',height:entry.h+'px'});
+ outline.hidden=false;
  tip.style.left=Math.max(0,Math.min(x+8,host.clientWidth-tip.offsetWidth-4))+'px';
  tip.style.top=Math.max(0,Math.min(y+9,host.clientHeight-tip.offsetHeight-4))+'px';
 };
 canvas.onpointerleave=hideTooltip;
-canvas.onclick=event=>{const {entry}=hit(event);if(entry)drill(entry.cell.id);};
+canvas.onclick=event=>{if($('plot').getAttribute('aria-busy')==='true')return;const {entry}=hit(event);if(entry)drillPath(entry.ids);};
 if(window.ResizeObserver)new ResizeObserver(queuePaint).observe(canvas);
 else window.addEventListener('resize',queuePaint);
 controls();

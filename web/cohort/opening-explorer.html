@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Round 1 opening explorer · Gaia Stats</title>
-<link rel="stylesheet" href="/cohort/opening-explorer.css">
+<link rel="stylesheet" href="/cohort/opening-explorer.css?v=hierarchy-2">
 <script defer src="/cohort/tile-labels.js"></script>
-<script defer src="/cohort/opening-explorer-icons.js"></script>
-<script defer src="/cohort/opening-explorer.js?v=hierarchy-1"></script>
+<script defer src="/cohort/opening-explorer-icons.js?v=hierarchy-2"></script>
+<script defer src="/cohort/opening-explorer.js?v=hierarchy-2"></script>
 </head>
 <body><main>
 <header><a id="back" href="/">← Gaia Stats</a><p class="kicker">Opening analysis</p>
@@ -26,10 +26,10 @@
 <section id="plot" class="panel plot" aria-label="Opening comparison" aria-busy="true">
 <div class="plot-head"><nav id="breadcrumbs" aria-label="Opening path"></nav><span id="legend"><i aria-hidden="true"></i><span>0 · 100 · 200 · 300 VP</span></span></div>
 <p id="status" role="status" aria-live="polite">Loading opening data…</p>
-<div id="canvas-host"><canvas id="mosaic" aria-label="Opening treemap. An equivalent drill-down table follows."></canvas><div id="tooltip" hidden></div></div>
+<div id="canvas-host"><canvas id="mosaic" aria-label="Opening treemap. An equivalent drill-down table follows."></canvas><div id="hover-outline" aria-hidden="true" hidden></div><div id="tooltip" hidden></div></div>
 <div id="details" class="details" hidden>
-<p id="page-info"></p><table><thead><tr><th id="dimension-heading" scope="col">Opening</th><th scope="col">Observations</th><th scope="col">Avg. VP</th></tr></thead><tbody id="groups"></tbody></table>
+<p id="page-info"></p><table><thead><tr><th scope="col" data-sort="label"><button type="button"><span id="dimension-heading">Opening</span><span class="sort-indicator" aria-hidden="true"></span></button></th><th scope="col" data-sort="samples"><button type="button">Observations<span class="sort-indicator" aria-hidden="true"></span></button></th><th scope="col" data-sort="vp"><button type="button">Avg. VP<span class="sort-indicator" aria-hidden="true"></span></button></th></tr></thead><tbody id="groups"></tbody></table>
 <div class="paging"><button id="previous" type="button">Previous</button><button id="next" type="button">Next</button></div>
 </div></section>
-<details class="panel notes"><summary>How to read this view</summary><p>Each observation is one player in a completed game. Buildings nest from highest to lowest: Academy 2, Academy 1, Planetary Institute, Research Lab, Trading Station, then Mine. Other categories group by count, then by the exact combination. Research counts are the sum of end-of-Round-1 levels, including starting levels. Scores are observed final net VP, not estimates of how much the opening caused.</p><p>“Not recorded” is not the same as none. Coverage shows how many observations have evidence for each category. A large treemap may combine small groups into “More”; every individual group remains available in the table. Click or tap a tile to drill down one level. Smaller subdivisions become visible as you drill down.</p></details>
+<details class="panel notes"><summary>How to read this view</summary><p>Each observation is one player in a completed game. Buildings nest from highest to lowest: Academy 2, Academy 1, Planetary Institute, Research Lab, Trading Station, then Mine. Other categories group by count, then by the exact combination. Research counts are the sum of end-of-Round-1 levels, including starting levels. Scores are observed final net VP, not estimates of how much the opening caused.</p><p>“Not recorded” is not the same as none. Coverage shows how many observations have evidence for each category. A large treemap may combine small groups into “More”; every individual group remains available in the table. Each group’s header and border surround its subgroups. Hover for building totals and scores, or click or tap a box to open that group. Smaller subdivisions become visible as you drill down.</p></details>
 </main></body></html>

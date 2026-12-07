@@ -1,6 +1,6 @@
 'use strict';
 // BGS vectors and rendering references: docs/boardgamers-explorer-icons.md.
-window.GaiaExplorerIcons = (() => {
+const gaiaExplorerIcons = (() => {
 const vectors = {
  fed:`<svg viewBox="0 0 636 739" fill="none"> <path d="M318.2 3.89999L6.79999 179.3V255.5V555.9L318.2 731.3L629.6 555.9V255.5V179.3L318.2 3.89999ZM595 268V535L318.2 690.9L41.5 535V268V200.3L318.2 44.4L595 200.3V268Z" fill="#AEAEAE" stroke="black" stroke-width="12" stroke-miterlimit="10"/> <path d="M318.2 354.4C354.6 354.4 384.2 324.9 384.2 288.4C384.2 281.3 383.1 274.4 381 268C372.4 241.5 347.5 222.4 318.2 222.4C288.9 222.4 264 241.5 255.4 268C253.3 274.4 252.2 281.3 252.2 288.4C252.2 324.8 281.8 354.4 318.2 354.4Z" fill="green" stroke="black" stroke-width="12" stroke-miterlimit="10"/> <path d="M41.5 200.3V268H255.5C264.1 241.5 289 222.4 318.3 222.4C347.6 222.4 372.5 241.5 381.1 268H595.1V200.3L318.2 44.4L41.5 200.3Z" fill="#FFD700" stroke="black" stroke-width="12" stroke-miterlimit="10"/> <path d="M384.2 288.4C384.2 324.9 354.6 354.4 318.2 354.4C281.8 354.4 252.2 324.9 252.2 288.4C252.2 281.3 253.3 274.4 255.4 268H41.4V535L318.1 690.9L595 535V268H381C383.1 274.4 384.2 281.3 384.2 288.4Z" fill="#34c759" stroke="black" stroke-width="12" stroke-miterlimit="10"/> </svg>`,
  grayFed:`<svg viewBox="0 0 636 739" fill="none"> <path d="M318.2 3.89999L6.79999 179.3V255.5V555.9L318.2 731.3L629.6 555.9V255.5V179.3L318.2 3.89999ZM595 268V535L318.2 690.9L41.5 535V268V200.3L318.2 44.4L595 200.3V268Z" fill="#AEAEAE" stroke="black" stroke-width="12" stroke-miterlimit="10"/> <path d="M318.2 354.4C354.6 354.4 384.2 324.9 384.2 288.4C384.2 281.3 383.1 274.4 381 268C372.4 241.5 347.5 222.4 318.2 222.4C288.9 222.4 264 241.5 255.4 268C253.3 274.4 252.2 281.3 252.2 288.4C252.2 324.8 281.8 354.4 318.2 354.4Z" fill="#FF0000" stroke="black" stroke-width="12" stroke-miterlimit="10"/> <path d="M41.5 200.3V268H255.5C264.1 241.5 289 222.4 318.3 222.4C347.6 222.4 372.5 241.5 381.1 268H595.1V200.3L318.2 44.4L41.5 200.3Z" fill="#FFD700" stroke="black" stroke-width="12" stroke-miterlimit="10"/> <path d="M384.2 288.4C384.2 324.9 354.6 354.4 318.2 354.4C281.8 354.4 252.2 324.9 252.2 288.4C252.2 281.3 253.3 274.4 255.4 268H41.4V535L318.1 690.9L595 535V268H381C383.1 274.4 384.2 281.3 384.2 288.4Z" fill="#AEAEB2" stroke="black" stroke-width="12" stroke-miterlimit="10"/> </svg>`,
@@ -94,7 +94,7 @@ function buildingName(i,faction){return buildingNames[i]+(i===5?' · '+academyRe
 function label(dimension,id){
  if(dimension==='ships')return has(shipNames,id)?shipNames[id]:'Unknown ship';
  if(dimension==='federations')return has(federationSpecs,id)?federationSpecs[id][0]:'Unknown federation token';
- return window.GaiaTiles?.label(dimension,id)||'Unknown tech tile';
+ return globalThis.GaiaTiles?.label(dimension,id)||'Unknown tech tile';
 }
 function describe(dimension,value,faction){
  if(!Array.isArray(value))return 'Not recorded';
@@ -240,5 +240,17 @@ function badges(dimension,value,faction){
   return {src,label:label(dimension,id),count};
  });
 }
-return {describe,badges};
+const number=new Intl.NumberFormat();
+const countNames={basic:'basic tech tile',advanced:'advanced tech tile',tracks:'total research level',ships:'ship',federations:'federation'};
+const familyNames=['Mines','Trading Stations','Research Labs','Planetary Institute','Academy 1','Academy 2'];
+function groupLabel(cell,faction){
+ if(cell.other)return '+'+number.format(cell.other)+' more groups';
+ if(cell.end)return 'No more buildings';
+ if(cell.family!==undefined)return familyNames[cell.family];
+ if(cell.count!==undefined)return number.format(cell.count)+' '+countNames[cell.dimension]+(cell.count===1?'':'s');
+ return cell.dimension?describe(cell.dimension,cell.value,faction):'Exact opening';
+}
+return {describe,badges,groupLabel};
 })();
+
+if(typeof module==='object'&&module.exports)module.exports=gaiaExplorerIcons;else globalThis.GaiaExplorerIcons=gaiaExplorerIcons;

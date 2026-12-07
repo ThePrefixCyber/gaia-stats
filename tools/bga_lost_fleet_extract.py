@@ -33,10 +33,11 @@ import re
 import sys
 import time
 from urllib.parse import urlencode
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from gaia_stats.bga import FACTIONS, normalize
+from gaia_stats.bga import BGA_FEDERATIONS, FACTIONS, normalize
 
 BGA = "https://en.boardgamearena.com"
 ACCOUNT = BGA + "/account"
@@ -76,6 +77,7 @@ INITIAL_RESEARCH = {
 BUILDING = {4: 0, 5: 1, 6: 2, 9: 3, 7: 4, 8: 5}  # mine, TS, lab, PI, academy L, academy R
 UPGRADE_FROM = {5: 4, 6: 5, 9: 5, 7: 6, 8: 6}
 SHIP = {15: 'eclipse', 16: 'tfmars', 17: 'rebellion', 18: 'twilight'}
+BGA_FEDERATION_STRINGS = {str(i): tile for i, tile in BGA_FEDERATIONS.items()}
 
 
 def http(url, data=None, headers=None, cookies=None, timeout=60):
@@ -165,6 +167,10 @@ class Session:
         status, headers, raw = (None, [], b'')
         try:
             status, headers, raw = http(url, data=payload, cookies=cookies)
+        except HTTPError as error:
+            if error.code == 429 and url in (REQUEST_ARCHIVE, ARCHIVE_READY, LOGS):
+                raise ReplayLimit('BGA replay rate limit reached') from error
+            status = error.code
         except Exception:
             status = 0
         expired = False
@@ -244,6 +250,31 @@ def notifs(log):
         for item in packet.get('data', []):
             if isinstance(item, dict):
                 yield item
+
+
+def taken_federations(events, roster):
+    """Collect actual holdings additions, not payouts or token flips.
+
+    The BGA replay client pushes on notifyTakeFedToken(args.playerId,
+    args.fedTokenId). Duplicate tile types are legitimate. A null token
+    records an acquisition whose identity cannot safely be translated.
+    """
+    result = {name: [] for name in roster.values()}
+    for event in events:
+        if event.get('type') != 'notifyTakeFedToken':
+            continue
+        args = event.get('args')
+        if not isinstance(args, dict):
+            continue
+        name = roster.get(str(args.get('playerId')))
+        if name is None and isinstance(args.get('player_name'), str) and args['player_name'] in result:
+            name = args['player_name']
+        if name is None:
+            continue
+        token = args.get('fedTokenId')
+        result[name].append(BGA_FEDERATIONS.get(token) if type(token) is int else
+                            BGA_FEDERATION_STRINGS.get(token) if isinstance(token, str) else None)
+    return result
 
 
 def bump(ledger, key, value):
@@ -467,12 +498,29 @@ def extract(table, log, infos):
         if 100 > seat['final_vp'] + seat['bid_vp'] or seat['final_vp'] + seat['bid_vp'] > 500:
             raise ValueError(seat['faction'] + ' pre-bid score outside accepted range')
 
+    federation_tiles = taken_federations(events[:r1_end + 1], roster)
+    for name, seat in seats.items():
+        tiles = federation_tiles[name]
+        # Older exports may have only human-readable formation/research lines.
+        # Keep their recorded count, but don't label partial holdings as exact.
+        if seat['faction'] == 'gleens' and seat['buildings'][3] and 'gleens' not in tiles:
+            seat['federation_count'] = max(1, seat['federation_count'])
+            gleens_missing = True
+        else:
+            gleens_missing = False
+        seat['federation_count'] = max(seat['federation_count'], len(tiles))
+        if len(tiles) == seat['federation_count'] and None not in tiles and not gleens_missing:
+            seat['federations'] = sorted(tiles)
+
     game = {'table': str(table), 'ruleset': 'lost-fleet', 'finished': True,
             'rounds': 6, 'seats': []}
     for seat in seats.values():
-        game['seats'].append({k: seat[k] for k in (
+        evidence = {k: seat[k] for k in (
             'faction', 'final_vp', 'bid_vp', 'vp', 'starting', 'buildings',
-            'tracks', 'ships', 'basic_count', 'advanced_count', 'federation_count')})
+            'tracks', 'ships', 'basic_count', 'advanced_count', 'federation_count')}
+        if 'federations' in seat:
+            evidence['federations'] = seat['federations']
+        game['seats'].append(evidence)
     return game
 
 
@@ -487,6 +535,31 @@ def atomic_write(path, text):
     os.replace(tmp, path)
 
 
+def needs_federations(game):
+    return any('federations' not in s and
+               (s['federation_count'] or (s['faction'] == 'gleens' and s['buildings'][3]))
+               for s in game['seats'])
+
+
+def enrich_federations(original, replay):
+    """Apply only exact new tile evidence; never replace gameplay or scoring."""
+    if any(original[k] != replay[k] for k in ('table', 'ruleset', 'finished', 'rounds')):
+        raise ValueError('replay does not match published table')
+    seats = {s['faction']: s for s in replay['seats']}
+    if set(seats) != {s['faction'] for s in original['seats']}:
+        raise ValueError('replay factions do not match published seats')
+    output = []
+    for old in original['seats']:
+        new = seats[old['faction']]
+        if any(old[k] != new[k] for k in ('final_vp', 'buildings')):
+            raise ValueError('replay does not match published scores or Round 1 buildings')
+        if ('federations' not in old and 'federations' in new and
+                new['federation_count'] >= old['federation_count']):
+            old = {**old, 'federation_count': new['federation_count'], 'federations': new['federations']}
+        output.append(old)
+    return {**original, 'seats': output}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, default=Path('data/bga-lost-fleet.json'))
@@ -498,6 +571,8 @@ def main():
     parser.add_argument('--delay', type=float, default=3.0)
     parser.add_argument('--cookies', type=Path, default=Path('data/bga-cookies.txt'))
     parser.add_argument('--limit', type=int, help='extract at most N games (newest first)')
+    parser.add_argument('--backfill-federations', action='store_true',
+                        help='enrich only existing tables in an isolated copy of the supplement')
     args = parser.parse_args()
 
     session = Session(args.cookies, os.environ.get('BGA_USER'), os.environ.get('BGA_PASSWORD'))
@@ -506,7 +581,14 @@ def main():
         existing = json.loads(args.out.read_text()).get('games', [])
     if args.state.exists():
         state = json.loads(args.state.read_text())
-    if args.tables:
+    original = {game['table']: game for game in existing}
+    if args.backfill_federations:
+        if not existing:
+            parser.error('--backfill-federations requires a copy of an existing supplement in --out')
+        wanted = {int(t) for t in args.tables.split(',')} if args.tables else None
+        meta_games = sorted((int(g['table']) for g in existing if needs_federations(g) and
+                             (wanted is None or int(g['table']) in wanted)), reverse=True)
+    elif args.tables:
         wanted = {int(t) for t in args.tables.split(',')}
         meta_games = sorted(wanted, reverse=True)
     else:
@@ -569,7 +651,10 @@ def main():
         and a kill or crash never discards finished work."""
         merged = {game['table']: game for game in existing}
         for game in games:
-            merged.setdefault(game['table'], game)
+            if args.backfill_federations:
+                merged[game['table']] = game
+            else:
+                merged.setdefault(game['table'], game)
         payload = {'schema_version': 1, 'games': list(merged.values())}
         if payload['games']:
             normalize(payload)  # fail closed: the published file always validates
@@ -604,7 +689,15 @@ def main():
             # reject becomes an ordinary skip here instead of crash-looping
             # the run and burning fresh replay quota on it every cycle.
             normalize({'schema_version': 1, 'games': [game]})
-            if game['table'] in have:
+            if args.backfill_federations:
+                enriched = enrich_federations(original[game['table']], game)
+                if enriched == original[game['table']]:
+                    entry['status'] = 'skipped'
+                    entry['reason'] = 'no new verified federation identities'
+                else:
+                    games.append(enriched)
+                    state[str(table)] = 'ok'
+            elif game['table'] in have:
                 entry['status'] = 'skipped'
                 entry['reason'] = 'already published'
             else:

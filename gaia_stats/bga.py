@@ -15,6 +15,13 @@ MAX_GAMES = 5000
 FACTIONS = frozenset('ambas baltaks bescods darkanians firaks geodens gleens hadsch-hallas itars ivits lantids moweyds nevlas space-giants taklons terrans tinkeroids xenos'.split())
 TABLE = re.compile(r'[1-9][0-9]{5,11}\Z')
 KEYS = frozenset('charging ship-entry round-bonus federation-token pass-booster pass-technology other technology final-1 final-2 research resources auction income'.split())
+# BGA IDs, verified against the BGA replay client's getFedTokenTooltip.
+BGA_FEDERATIONS = {
+    1: 'fed1', 2: 'fed2', 3: 'fed3', 4: 'fed4', 5: 'fed5', 6: 'fed6', 7: 'gleens',
+    10: 'ship-fed-vp', 11: 'ship-fed-tech', 12: 'ship-fed-range', 13: 'ship-fed-terraform',
+    14: 'ship-fed-orequic', 15: 'ship-fed-credit', 16: 'ship-fed-knowledge', 17: 'ship-fed-power',
+}
+FEDERATIONS = frozenset(BGA_FEDERATIONS.values())
 
 
 def opted_in(filters):
@@ -54,7 +61,7 @@ def normalize(payload):
                  'BGA supplement requires two to four seats')
         factions = set()
         for seat in seats:
-            _require(isinstance(seat, dict) and set(seat) == {
+            _require(isinstance(seat, dict) and set(seat) - {'federations'} == {
                 'faction', 'final_vp', 'bid_vp', 'vp', 'starting', 'buildings', 'ships', 'tracks',
                 'basic_count', 'advanced_count', 'federation_count'
             }, 'Invalid BGA seat evidence')
@@ -76,6 +83,11 @@ def normalize(payload):
                      all(type(n) is int and 0 <= n <= 5 for n in tracks), 'Invalid BGA research levels')
             for key in ('basic_count', 'advanced_count', 'federation_count'):
                 _require(type(seat[key]) is int and 0 <= seat[key] <= 20, 'Invalid BGA tile count')
+            if 'federations' in seat:
+                tiles = seat['federations']
+                _require(isinstance(tiles, list) and len(tiles) == seat['federation_count'] and
+                         all(isinstance(t, str) and t in FEDERATIONS for t in tiles),
+                         'Invalid BGA federation tile evidence')
             ships = seat['ships']
             _require(isinstance(ships, list) and all(isinstance(s, str) and s in SHIPS for s in ships)
                      and len(ships) == len(set(ships)), 'Invalid BGA ship evidence')
@@ -89,6 +101,8 @@ def normalize(payload):
                                ('federations', 'federation_count')):
                 if not seat[field]:
                     profile[dim] = []
+            if 'federations' in seat:
+                profile['federations'] = sorted(seat['federations'])
             out.append({
                 'source': 'bga', 'game_id': 'bga:' + table, 'ruleset': 'lost-fleet',
                 'player_count': len(seats),

@@ -18,7 +18,7 @@ function walk(data,order,...matchers){
  return summarize(data,order,path);
 }
 const count=n=>c=>c.count===n, piece=(slot,n=1)=>c=>c.value?.[slot]===n;
-const missing=c=>c.value===null;
+const missing=c=>c.value===null, family=slot=>c=>c.family===slot;
 test('federation count → chosen tiles → ranked building prefixes → exact final score',()=>{
  const fixture={
   version:1,dimensions:DIMS,
@@ -46,22 +46,22 @@ test('federation count → chosen tiles → ranked building prefixes → exact f
  assert.deepEqual(two.items.map(c=>c.value),[['fed1','fed2'],['fed1','fed1']]);
  const choice=c=>c.value?.join()==='fed1';
  const ac2=walk(d,order,count(1),choice);
- assert.equal(ac2.items.length,1);assert.equal(ac2.items[0].value[5],1);
- const pi=walk(d,order,count(1),choice,piece(5));
+ assert.equal(ac2.items.length,1);assert.equal(ac2.items[0].family,5);
+ const pi=walk(d,order,count(1),choice,family(5),piece(5));
  assert.equal(pi.items[0].value[3],1);
  assert.ok(pi.items[1].end);
- const next=walk(d,order,count(1),choice,piece(5),piece(3));
+ const next=walk(d,order,count(1),choice,family(5),piece(5),piece(3));
  assert.deepEqual(next.items.map(c=>c.value),[[0,0,1,0,0,0],[0,1,0,0,0,0]]);
- const knownExact=walk(d,order,count(1),choice,piece(5),piece(3),piece(1),piece(0,3));
+ const knownExact=walk(d,order,count(1),choice,family(5),piece(5),piece(3),piece(1),piece(0,3));
  assert.equal(knownExact.dimension,'basic'); assert.equal(knownExact.items[0].count,2);
- const exact=walk(d,order,count(1),choice,piece(5),piece(3),piece(1),piece(0,3),count(2),c=>c.value?.length===2);
+ const exact=walk(d,order,count(1),choice,family(5),piece(5),piece(3),piece(1),piece(0,3),count(2),c=>c.value?.length===2);
  assert.equal(exact.dimension,undefined); assert.equal(exact.chart.length,0);
  equal(exact.total,total([fixture.rows[0]]));
- assert.deepEqual(exact.crumbs.map(c=>c.dimension),['federations','federations','buildings','buildings','buildings','buildings','basic','basic']);
+ assert.deepEqual(exact.crumbs.map(c=>c.dimension),['federations','federations','buildings','buildings','buildings','buildings','buildings','basic','basic']);
  const tracks=walk(d,['tracks'],count(3));
  assert.deepEqual(tracks.items.map(c=>c.value),[[0,1,0,2,0,0]]);
  const reordered=summarize(d,['buildings','federations'],[]);
- assert.deepEqual(reordered.items.map(c=>c.value),[[0,0,0,0,0,1],[0,0,0,0,1,0],null]);
+ assert.deepEqual(reordered.items.map(c=>c.family),[5,4,undefined]);
  const limited=summarize(prepare({...fixture,rows:fixture.rows.slice(0,5)}),['federations'],[]);
  assert.deepEqual(limited.items.map(c=>c.count),[0,1,undefined]);
 });
@@ -96,6 +96,43 @@ test('unavailable data, zero toggles, complete paths and invalid requests',()=>{
  assert.equal(leaf.chart.length,0);
  assert.equal(leaf.total.samples,summarize(d,DIMS,path.slice(0,-1)).items[0].samples);
  assert.equal(summarize(d,DIMS,[1000000]).total.samples,0);
+});
+test('separates highest-piece families from their counts and only marks exact vectors',()=>{
+ const fixture=makeOpeningFixture(1);
+ fixture.dictionaries.buildings=[null,[2,0,2,0,0,0],[3,0,2,0,0,0],[1,1,1,0,0,0],[2,0,0,1,0,0]];
+ fixture.rows=[ [1,2,151], [2,3,175], [3,1,148], [4,2,162] ]
+  .map(([id,n,vp])=>[id,0,0,0,0,0,n,n,n*vp]);
+ const d=prepare(fixture), order=['buildings'];
+ const [pi,rl]=summarize(d,order,[]).chart;
+ assert.deepEqual([pi.family,rl.family],[3,2]);
+ assert.equal(rl.samples,6);assert.equal(rl.exactBuildings,undefined);
+ const [two,one]=rl.children;
+ assert.equal(two.value[2],2);assert.equal(one.value[2],1);
+ assert.equal(two.exactBuildings,undefined);assert.deepEqual(one.exactBuildings,[1,1,1,0,0,0]);
+ const twoMines=two.children.find(piece(0,2));
+ assert.deepEqual(twoMines.exactBuildings,[2,0,2,0,0,0]);
+ assert.equal(twoMines.samples,2);assert.equal(twoMines.scoreSum/twoMines.scoreN,151);
+ equal(summarize(d,order,[rl.id,two.id,twoMines.id]).total,[2,2,302]);
+});
+test('table sorts full grouped data before pagination, with unrounded scores and nulls last',()=>{
+ const fixture=makeOpeningFixture(1);
+ fixture.dictionaries.basic=[null,...Array.from({length:54},(_,i)=>['tech'+(i+1)])];
+ fixture.rows=Array.from({length:54},(_,i)=>[0,i+1,0,0,0,0,i+1,i===53?0:1,i===53?0:150+i*.0001]);
+ const d=prepare(fixture),order=['basic'],p=[2],sort=(key,direction,page=0)=>summarize(d,order,p,page,{key,direction});
+ const baseline=summarize(d,order,p);
+ assert.deepEqual(sort('samples',-1).chart,baseline.chart);
+ assert.equal(sort('samples',-1).items[0].samples,54);
+ assert.equal(sort('samples',1).items[0].samples,1);
+ assert.equal(sort('vp',-1).items[0].id,53);
+ assert.equal(sort('vp',1).items[0].id,1);
+ assert.equal(sort('vp',-1,1).items.at(-1).id,54);
+ assert.equal(sort('vp',1,1).items.at(-1).id,54);
+ globalThis.GaiaTiles={label:(_,id)=>'Fixture '+id.replace('tech','')};
+ try{
+  const label=sort('label',1).items.map(c=>c.id);
+  assert.deepEqual(label,Array.from({length:50},(_,i)=>i+1));
+  assert.equal(sort('label',-1).items[0].id,54);
+ }finally{delete globalThis.GaiaTiles;}
 });
 function* permutations(list,prefix=[]){
  if(!list.length){yield prefix;return;}

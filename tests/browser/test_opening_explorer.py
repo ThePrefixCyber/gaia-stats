@@ -61,7 +61,16 @@ class OpeningExplorerBrowser(unittest.TestCase):
                 elif pathname == '/cohort/api/openings':
                     fixture.api_calls.append(query)
                     mode = query.get('ruleset', ['lost-fleet'])[0]
-                    if query.get('min_elo') == ['99']:
+                    if query.get('min_elo') == ['66']:
+                        dictionaries = dict.fromkeys(DIMS, [None])
+                        dictionaries['buildings'] = [None, [2,0,2,0,0,0], [3,0,2,0,0,0],
+                                                     [1,1,1,0,0,0], [2,0,0,1,0,0]]
+                        rows = [[idx,0,0,0,0,0,n,n,n*vp]
+                                for idx,n,vp in [(1,2,151),(2,3,175),(3,1,148),(4,2,162)]]
+                        body = json.dumps(dict(version=1, dimensions=DIMS, dictionaries=dictionaries,
+                                               samples=8, coverage={'buildings':8}, rows=rows,
+                                               ruleset=mode)).encode()
+                    elif query.get('min_elo') == ['99']:
                         status, body = 503, b'{"error":"Fixture replay service unavailable"}'
                     elif query.get('min_elo') == ['88']:
                         time.sleep(0.65)
@@ -147,17 +156,26 @@ class OpeningExplorerBrowser(unittest.TestCase):
         self.assertIn('Groups 51–81', self.page.locator('#page-info').inner_text())
         self.page.locator('#groups button').last.click(); self.ready()
         self.assertTrue(self.page.locator('#breadcrumbs .current').inner_text())
-        for _ in range(17):
+        for _ in range(18):
             if self.page.locator('#details').is_hidden():
                 break
             self.page.locator('#groups button').first.click(); self.ready()
         self.assertTrue(self.page.locator('#details').is_hidden())
         self.assertIn('average final VP', self.page.locator('#status').inner_text())
         self.page.get_by_role('button', name='All openings').click(); self.ready()
-        d=self.page.locator('#mosaic').bounding_box()
-        self.page.mouse.move(d['x']+8,d['y']+8)
+        self.page.locator('#mosaic').scroll_into_view_if_needed()
+        self.page.evaluate('new Promise(requestAnimationFrame)')
+        point=self.page.evaluate("""() => {
+          const c=document.querySelector('#mosaic'), b=c.getBoundingClientRect(), tip=document.querySelector('#tooltip');
+          for(let x=10;x<b.width-10;x+=8){
+            c.dispatchEvent(new PointerEvent('pointermove',{clientX:b.left+x,clientY:b.top+10}));
+            if(!tip.hidden)return [b.left+x,b.top+10];
+          }
+          return null;
+        }""")
+        self.assertIsNotNone(point)
         self.assertIn('observations', self.page.locator('#tooltip').inner_text())
-        self.page.mouse.click(d['x']+8,d['y']+8); self.ready()
+        self.page.mouse.click(*point); self.ready()
         self.assertEqual(self.page.locator('#breadcrumbs .current').count(),1)
         # Dispatch rapid real toggles; observe time to applicable result and ensure no new API calls.
         results=self.page.evaluate("""async () => {
@@ -186,6 +204,59 @@ class OpeningExplorerBrowser(unittest.TestCase):
         screenshot=os.environ.get('EXPLORER_DESKTOP_SCREENSHOT')
         if screenshot:
             self.page.screenshot(path=screenshot,full_page=False)
+
+    def test_deepest_hit_building_family_and_sort_controls(self):
+        self.open('?min_elo=66')
+        for key in DIMS[1:]:
+            self.page.locator(f'[data-key={key}] input').uncheck(); self.ready()
+        groups=self.page.locator('#groups button')
+        self.assertEqual(groups.all_inner_texts(), ['Planetary Institute','Research Labs'])
+        canvas=self.page.locator('#mosaic')
+        canvas.scroll_into_view_if_needed()
+        self.page.evaluate('new Promise(requestAnimationFrame)')
+        bounds=canvas.bounding_box()
+        # With 2 PI and 6 RL observations, labs occupy the rightmost 3/4.
+        # The top strip is the RL family, not the adjacent PI group.
+        x=bounds['x']+bounds['width']*.46
+        self.page.mouse.move(x,bounds['y']+10)
+        tip=self.page.locator('#tooltip')
+        self.assertIn('Research Labs · building group · 6 observations',tip.inner_text())
+        # Within 2 RL, locate the exact 2-mine subgroup. Test the actual hit
+        # area rather than assuming a particular orientation from the tiler.
+        point=self.page.evaluate("""() => {
+          const c=document.querySelector('#mosaic'), b=c.getBoundingClientRect();
+          for(let y=45;y<b.height-12;y+=9)for(let x=b.width*.25+10;x<b.width-12;x+=11){
+            c.dispatchEvent(new PointerEvent('pointermove',{clientX:b.left+x,clientY:b.top+y}));
+            if(document.querySelector('#tooltip').textContent.startsWith('2 RL, 2 Mines · 2 observations'))
+              return [b.left+x,b.top+y];
+          }
+          return null;
+        }""")
+        self.assertIsNotNone(point)
+        self.assertIn('151.0 avg. final VP',tip.inner_text())
+        self.assertFalse(self.page.locator('#hover-outline').is_hidden())
+        self.page.mouse.click(*point); self.ready()
+        crumbs=self.page.locator('#breadcrumbs').inner_text()
+        self.assertIn('Research Labs',crumbs)
+        self.assertIn('2 × Research lab',crumbs)
+        self.assertIn('2 × Mine',crumbs)
+        self.assertIn('2 player-game observations',self.page.locator('#status').inner_text())
+        self.page.get_by_role('button',name='All openings').click(); self.ready()
+        for name,direction,expected in [
+            ('Observations','descending','Research Labs'),
+            ('Observations','ascending','Planetary Institute'),
+            ('Avg. VP','descending','Research Labs'),
+            ('Avg. VP','ascending','Planetary Institute'),
+            ('Buildings','ascending','Planetary Institute'),
+            ('Buildings','descending','Research Labs'),
+        ]:
+            btn=self.page.get_by_role('button',name=name,exact=True)
+            btn.press('Enter'); self.ready()
+            self.assertEqual(groups.first.inner_text(),expected)
+            self.assertEqual(btn.locator('..').get_attribute('aria-sort'),direction)
+        shot=os.environ.get('EXPLORER_HIERARCHY_SCREENSHOT')
+        if shot:
+            self.page.screenshot(path=shot)
 
     def test_federation_counts_preserve_unknown_and_skip_zero(self):
         self.open('?ruleset=lost-fleet')
