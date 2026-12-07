@@ -1,4 +1,7 @@
 import copy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from urllib.error import HTTPError
 from unittest.mock import patch
@@ -6,7 +9,8 @@ from unittest.mock import patch
 from gaia_stats.bga import normalize
 from test_bga_supplement import fixture
 from tools.bga_lost_fleet_extract import (
-    LOGS, ReplayLimit, Session, enrich_federations, needs_federations, taken_federations,
+    FEDERATION_BACKFILL_PREFIX, LOGS, ReplayLimit, Session, enrich_federations,
+    federation_backfill_queue, main, needs_federations, taken_federations,
 )
 
 
@@ -59,3 +63,32 @@ class BgaFederationTests(unittest.TestCase):
             with self.assertRaises(ReplayLimit):
                 session.call(LOGS, {'table': '123456'})
             self.assertEqual(http.call_count, 1)
+
+    def test_archive_migration_batch_is_bounded_and_does_not_repeat(self):
+        games = [{**fixture()['games'][0], 'table': str(i)} for i in range(123456, 123465)]
+        state = {FEDERATION_BACKFILL_PREFIX + '123464': 'checked'}
+        self.assertEqual(federation_backfill_queue(games, state), [123463, 123462, 123461, 123460])
+
+    def test_scheduled_migration_stops_on_limit_and_keeps_old_table_retryable(self):
+        with TemporaryDirectory() as folder:
+            folder = Path(folder)
+            out, report, state = (folder / f'{name}.json' for name in ('out', 'report', 'state'))
+            old = fixture()
+            out.write_text(json.dumps(old))
+            enriched = copy.deepcopy(old['games'][1])
+            enriched['seats'][1]['federations'] = ['fed4']
+            argv = ['extract', '--retry', '--out', str(out), '--state', str(state),
+                    '--report', str(report), '--delay', '0']
+            module = 'tools.bga_lost_fleet_extract'
+            with (patch('sys.argv', argv), patch(module + '.Session') as session,
+                  patch(module + '.official_scores'), patch(module + '.extract', return_value=enriched)):
+                client = session.return_value
+                client.lobby.return_value = {}
+                client.fetch_log.side_effect = [{}, ReplayLimit('limited')]
+                main()
+            self.assertEqual(client.fetch_log.call_count, 2)
+            self.assertTrue(state.with_suffix('.cooldown').exists())
+            self.assertEqual(json.loads(state.read_text()), {FEDERATION_BACKFILL_PREFIX + '654321': 'checked'})
+            self.assertEqual(json.loads(report.read_text())['games'][-1]['status'], 'postponed')
+            old['games'][1] = enriched
+            self.assertEqual(json.loads(out.read_text()), old)

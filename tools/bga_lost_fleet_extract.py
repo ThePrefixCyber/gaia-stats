@@ -78,6 +78,8 @@ BUILDING = {4: 0, 5: 1, 6: 2, 9: 3, 7: 4, 8: 5}  # mine, TS, lab, PI, academy L,
 UPGRADE_FROM = {5: 4, 6: 5, 9: 5, 7: 6, 8: 6}
 SHIP = {15: 'eclipse', 16: 'tfmars', 17: 'rebellion', 18: 'twilight'}
 BGA_FEDERATION_STRINGS = {str(i): tile for i, tile in BGA_FEDERATIONS.items()}
+FEDERATION_BACKFILL_BATCH = 4
+FEDERATION_BACKFILL_PREFIX = 'r1-federation-v1:'
 
 
 def http(url, data=None, headers=None, cookies=None, timeout=60):
@@ -89,6 +91,11 @@ def http(url, data=None, headers=None, cookies=None, timeout=60):
         head['Content-Type'] = 'application/x-www-form-urlencoded'
     with urlopen(Request(url, body, head), timeout=timeout) as r:
         return r.status, r.getheaders(), r.read()
+
+
+def replay_limited(result):
+    message = str(result.get('error') or '').lower()
+    return any(phrase in message for phrase in ('reached a limit', 'rate limit', 'too many requests'))
 
 
 class Session:
@@ -224,10 +231,12 @@ class Session:
         """Restore the cold archive of a finished table on demand."""
         raw = self.call(REQUEST_ARCHIVE, {'table': str(table)})
         result = json.loads(raw.decode('utf-8', 'replace'))
-        if 'reached a limit' in str(result.get('error') or ''):
+        if replay_limited(result):
             raise ReplayLimit('BGA replay generation limit reached')
         for _ in range(4):
             ready = self.call(ARCHIVE_READY, {'table': str(table)})
+            if replay_limited(json.loads(ready.decode('utf-8', 'replace'))):
+                raise ReplayLimit('BGA replay generation limit reached')
             if b'"data":true' in ready.replace(b' ', b''):
                 break
             time.sleep(2)
@@ -235,7 +244,7 @@ class Session:
         result = json.loads(raw.decode('utf-8', 'replace'))
         if str(result.get('status')) != '1':
             error = str(result.get('error') or '')
-            if 'reached a limit' in error:
+            if replay_limited(result):
                 raise ReplayLimit('BGA replay generation limit reached')
             raise RuntimeError('archive log unavailable: ' + error[:80])
         return result['data']
@@ -541,6 +550,13 @@ def needs_federations(game):
                for s in game['seats'])
 
 
+def federation_backfill_queue(games, state):
+    """Small migration batch, without rechecking already attempted archives."""
+    return sorted((int(g['table']) for g in games if needs_federations(g) and
+                   FEDERATION_BACKFILL_PREFIX + g['table'] not in state),
+                  reverse=True)[:FEDERATION_BACKFILL_BATCH]
+
+
 def enrich_federations(original, replay):
     """Apply only exact new tile evidence; never replace gameplay or scoring."""
     if any(original[k] != replay[k] for k in ('table', 'ruleset', 'finished', 'rounds')):
@@ -582,6 +598,7 @@ def main():
     if args.state.exists():
         state = json.loads(args.state.read_text())
     original = {game['table']: game for game in existing}
+    migration = set()
     if args.backfill_federations:
         if not existing:
             parser.error('--backfill-federations requires a copy of an existing supplement in --out')
@@ -623,7 +640,13 @@ def main():
                       if v.startswith('skipped:archive log unavailable')]
         if args.retry:
             retry_ids = sorted((int(t) for t in candidates), reverse=True)
-            meta_games = sorted(set(meta_games) | set(retry_ids), reverse=True)
+            # Give already finished live games priority over the migration,
+            # and the small migration priority over historical discovery retries.
+            if args.limit is None:
+                migration = set(federation_backfill_queue(existing, state))
+            live = {t for t in meta_games if str(t) not in original}
+            retries = {t for t in retry_ids if str(t) not in original} - live
+            meta_games = sorted(live, reverse=True) + sorted(migration, reverse=True) + sorted(retries, reverse=True)
         print(f'watching {sum(1 for v in state.values() if v == "watching")} open tables; '
               f'{len(meta_games)} tables to try this run', flush=True)
     # BGA enforces a daily replay quota. After a refusal, no archive/log
@@ -651,7 +674,7 @@ def main():
         and a kill or crash never discards finished work."""
         merged = {game['table']: game for game in existing}
         for game in games:
-            if args.backfill_federations:
+            if (args.backfill_federations or int(game['table']) in migration):
                 merged[game['table']] = game
             else:
                 merged.setdefault(game['table'], game)
@@ -672,6 +695,7 @@ def main():
         # --retry; bulk-recovery tables keep their retryable skip marking.
         previous = state.get(str(table))
         watched = previous in ('watching', 'settling')
+        enriching = args.backfill_federations or table in migration
         try:
             infos = session.table_info(table)
             # Reject tables that never produced a game from their official
@@ -689,14 +713,15 @@ def main():
             # reject becomes an ordinary skip here instead of crash-looping
             # the run and burning fresh replay quota on it every cycle.
             normalize({'schema_version': 1, 'games': [game]})
-            if args.backfill_federations:
+            if enriching:
                 enriched = enrich_federations(original[game['table']], game)
                 if enriched == original[game['table']]:
                     entry['status'] = 'skipped'
                     entry['reason'] = 'no new verified federation identities'
                 else:
                     games.append(enriched)
-                    state[str(table)] = 'ok'
+                if table in migration:
+                    state[FEDERATION_BACKFILL_PREFIX + str(table)] = 'checked'
             elif game['table'] in have:
                 entry['status'] = 'skipped'
                 entry['reason'] = 'already published'
@@ -710,8 +735,9 @@ def main():
             # file keeps every unfinished table re-attemptable.
             entry['status'] = 'postponed'
             entry['reason'] = 'BGA replay limit'
-            state[str(table)] = ('settling' if watched
-                                 else 'skipped:archive log unavailable: replay limit')
+            if not enriching:
+                state[str(table)] = ('settling' if watched
+                                     else 'skipped:archive log unavailable: replay limit')
             until = time.time() + 6 * 3600
             atomic_write(cooldown_path, str(until))
             print(f'[{index + 1}/{len(meta_games)}] {table} replay limit; '
@@ -724,8 +750,11 @@ def main():
             entry['reason'] = str(error)[:200]
             transient = watched and (str(error).startswith('archive log unavailable')
                                      or str(error).startswith('no official scores'))
-            state[str(table)] = ('settling' if transient
-                                 else 'skipped:' + entry['reason'][:120])
+            if table in migration:
+                state[FEDERATION_BACKFILL_PREFIX + str(table)] = 'checked'
+            if not enriching:
+                state[str(table)] = ('settling' if transient
+                                     else 'skipped:' + entry['reason'][:120])
             failures += 1
         report.append(entry)
         done = index + 1

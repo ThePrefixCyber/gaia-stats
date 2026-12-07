@@ -27,6 +27,12 @@ any repeated type. Older rows without identities still load. If only a
 count or a partial list is corroborated, the importer preserves the existing
 unknown category rather than guessing the token.
 
+The normal retry-enabled collector also migrates at most four published
+tables per cycle, after newly finished games and before old discovery retries.
+It only revisits games with missing federation evidence, records each archive
+attempt, and uses the same replay-rate cooldown as the live collector. A quota
+refusal does not count as a completed attempt.
+
 To audit old data, copy the published supplement to a separate candidate
 file and use `tools/bga_lost_fleet_extract.py --backfill-federations` with
 `--out` pointing to that copy and a separate `--state` and `--report`. Start
