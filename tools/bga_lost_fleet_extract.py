@@ -584,6 +584,15 @@ def main():
         watched = previous in ('watching', 'settling')
         try:
             infos = session.table_info(table)
+            # Reject tables that never produced a game from their official
+            # metadata, BEFORE any archive call. Tables that never started
+            # (didntstart_*) or ended abnormally have no gamenotifs log on
+            # BGA at all: every archive attempt is a guaranteed permanent
+            # failure, so retrying them only wastes calls. The error is a
+            # permanent skip here, which removes the table from all retry
+            # sets. A just-finished watched table whose scores are not
+            # published yet stays retryable instead (see below).
+            official_scores(infos)
             log = session.fetch_log(table)
             game = extract(table, log, infos)
             # Validate each game on its own: a game the batch publish would
@@ -615,7 +624,8 @@ def main():
         except Exception as error:
             entry['status'] = 'skipped'
             entry['reason'] = str(error)[:200]
-            transient = watched and str(error).startswith('archive log unavailable')
+            transient = watched and (str(error).startswith('archive log unavailable')
+                                     or str(error).startswith('no official scores'))
             state[str(table)] = ('settling' if transient
                                  else 'skipped:' + entry['reason'][:120])
             failures += 1
