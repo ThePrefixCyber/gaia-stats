@@ -531,7 +531,12 @@ def main():
             elif status in ('open', 'asyncopen', 'realtimeopen', 'playing', 'started'):
                 continue
             else:
-                state[str(table)] = 'skipped:table status ' + status
+                # Unknown status: keep watching instead of permanently
+                # dropping a table that may still become a valid game.
+                # Dataset admission is still gated downstream by a normal
+                # end, official scores and a reconciled ledger, so nothing
+                # unqualified can be published merely by waiting longer.
+                continue
         candidates = [t for t, v in state.items()
                       if v.startswith('skipped:archive log unavailable')]
         if args.retry:
