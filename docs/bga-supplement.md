@@ -12,6 +12,14 @@ The checkbox is off by default and available only in Lost Fleet, with two to fou
 
 Run `python -m unittest discover -s tests -p test_bga_supplement.py` and `npm run test:client` for validation, caching, filtering, CSV, and both checkbox surfaces.
 
+## Round 1 ship occupancy
+
+The Moweyds' faction setup places a shuttle on T F Mars before any Explore
+action. New BGA imports start with that placement, and the normalizer adds it
+to older BGA rows on read. Both preserve any additional logged ship visits
+and leave the score ledger untouched. No replay re-fetch or supplement
+rewrite is required to correct the Explorer.
+
 ## Round 1 federation evidence
 
 The extractor reads `notifyTakeFedToken` before the Round 1 boundary. Its

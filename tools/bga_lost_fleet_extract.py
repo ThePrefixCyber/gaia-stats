@@ -38,6 +38,7 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gaia_stats.bga import BGA_FEDERATIONS, FACTIONS, normalize
+from gaia_stats.openings import lost_fleet_starting_ships
 
 BGA = "https://en.boardgamearena.com"
 ACCOUNT = BGA + "/account"
@@ -344,8 +345,10 @@ def extract(table, log, infos):
                            'starting': None, 'buildings': None, 'tracks': None, 'ships': [],
                            'basic_count': 0, 'advanced_count': 0, 'federation_count': 0,
                            'vp': {}} for pid in roster}
-    replay = {name: {'start': Counter(), 'bld': Counter(), 'ships': set(),
-                     'moves': Counter(), 'first_state': None, 'first_move': None} for name in seats}
+    replay = {name: {'start': Counter(), 'bld': Counter(),
+                     'ships': set(lost_fleet_starting_ships(seat['faction'])),
+                     'moves': Counter(), 'first_state': None, 'first_move': None}
+              for name, seat in seats.items()}
 
     for position, n in enumerate(events[:r1_end + 1]):
         a = n.get('args') or {}

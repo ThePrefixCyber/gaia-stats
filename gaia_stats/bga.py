@@ -5,7 +5,7 @@ import re
 from threading import Lock
 
 from .chart_groups import STRUCTURE_ORDER
-from .openings import DIMENSIONS, SHIPS
+from .openings import DIMENSIONS, SHIPS, lost_fleet_starting_ships
 
 MAX_BYTES = 16 * 1024 * 1024
 # Bulk extraction is the working mode; the cap is only a runaway-growth
@@ -96,7 +96,10 @@ def normalize(payload):
         for seat in seats:
             score, faction, bid = seat['final_vp'], seat['faction'], seat['bid_vp']
             profile = dict.fromkeys(DIMENSIONS)
-            profile.update(buildings=seat['buildings'], tracks=seat['tracks'], ships=sorted(seat['ships']))
+            # Old supplements recorded Explore actions only. Add guaranteed setup
+            # occupancy without mutating the supplied evidence or assuming a VP cost.
+            ships = sorted(set(seat['ships']).union(lost_fleet_starting_ships(faction)))
+            profile.update(buildings=seat['buildings'], tracks=seat['tracks'], ships=ships)
             for dim, field in (('basic', 'basic_count'), ('advanced', 'advanced_count'),
                                ('federations', 'federation_count')):
                 if not seat[field]:

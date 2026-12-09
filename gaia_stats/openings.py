@@ -24,6 +24,11 @@ MAX_FALLBACK_GAMES = 512
 MAX_FALLBACK_BYTES = 64 * 1024 * 1024
 
 
+def lost_fleet_starting_ships(faction):
+    """Faction-board setup, not a paid Explore action."""
+    return ('tfmars',) if faction == 'moweyds' else ()
+
+
 def reconstruct(data, factions, lost_fleet):
     """Read confirmed commands; use final state only to verify or roll back.
 
@@ -79,9 +84,8 @@ def reconstruct(data, factions, lost_fleet):
         if not {1, 2} <= rounds or faction in missing_opening:
             continue
         state = states.get(faction, {})
-        places, active, ships = {}, {}, set()
-        if lost_fleet and faction == 'moweyds':
-            ships.add('tfmars')
+        places, active = {}, {}
+        ships = set(lost_fleet_starting_ships(faction)) if lost_fleet else set()
         known = {dim: True for dim in ('buildings', 'basic', 'advanced', 'ships', 'federations')}
         learned = defaultdict(set)
         final_tiles = state.get('tiles', {}).get('techs')

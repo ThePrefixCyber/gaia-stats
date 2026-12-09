@@ -11,6 +11,7 @@ from gaia_stats.bga import normalize, Supplement
 from gaia_stats.cohort import PLOTS, enrich
 from gaia_stats.analysis import normalize as normalize_bgs
 from gaia_stats.wsgi import Application
+from tools.bga_lost_fleet_extract import RACE_ID, extract
 
 
 def fixture():
@@ -93,6 +94,55 @@ class BgaSupplementTests(unittest.TestCase):
             changed = {**scope, filter_name: value}
             self.assertFalse(any(r['source'] == 'BGA' for r in
                                  self.body('opening-games', include_bga='1', **changed)['items']))
+
+    def test_old_moweyds_openings_gain_setup_ship_without_rescoring(self):
+        payload = fixture()
+        for game, other_ships in zip(payload['games'], ([], ['twilight'], ['tfmars'])):
+            game['seats'][0].update(faction='moweyds', ships=other_ships)
+            game['seats'][1]['ships'] = []
+        before = copy.deepcopy(payload)
+        self.bga.write_text(json.dumps(payload))
+        modeled = [r for r in normalize(payload) if r['faction'] == 'moweyds']
+        self.assertEqual([r['round_one_opening']['ships'] for r in modeled],
+                         [['tfmars'], ['tfmars', 'twilight'], ['tfmars']])
+        self.assertEqual([r['score'] for r in modeled], [140, 140, 140])
+        self.assertEqual(payload, before)
+        opening = self.body('openings', include_bga='1', faction='moweyds')
+        self.assertEqual(opening['samples'], 3)
+        self.assertEqual(opening['coverage']['ships'], 3)
+        no_ship = self.body('opening-games', include_bga='1', faction='moweyds',
+                            game_path='[["ships","count",0]]')
+        mars_only = self.body('opening-games', include_bga='1', faction='moweyds',
+                              game_path='[["ships","count",1],["ships","identity",["tfmars"]]]')
+        self.assertEqual(no_ship['items'], [])
+        self.assertEqual({r['label'] for r in mars_only['items']}, {'123456', '222222'})
+        self.assertEqual(normalize(payload)[1]['round_one_opening']['ships'], [])
+
+    def test_new_replay_seeds_moweyds_before_explore_events(self):
+        def event(kind, log='', **args):
+            return {'type': kind, 'log': log, 'args': args}
+        events = []
+        for name, race in [('Seat A', 'Moweyds'), ('Seat B', 'Terrans')]:
+            events.extend([
+                event('notifyChooseRace', raceId=RACE_ID[race], player_name=name),
+                event('notifyBuild', '${player_name} places a starting [BUILDING', player_name=name, buildingId=4),
+                event('notifyScore', 'Research:', player_name=name, vp=120),
+            ])
+        events.extend([
+            event('notifyExplore', '${player_name} to explore [SHIP', player_name='Seat A', shipType=18),
+            event('end', 'Round ${roundNum} has ended', roundNum=1),
+            event('notifyExplore', '${player_name} to explore [SHIP', player_name='Seat A', shipType=17),
+            event('end', 'Round ${roundNum} has ended', roundNum=6),
+        ])
+        log = {'players': [{'id': 1, 'name': 'Seat A'}, {'id': 2, 'name': 'Seat B'}],
+               'logs': [{'data': events}]}
+        infos = {'options': {'107': '2'}, 'result': {'player': [
+            {'player_id': 1, 'score': 130}, {'player_id': 2, 'score': 130},
+        ]}}
+        moweyds, terrans = extract('123456', log, infos)['seats']
+        self.assertEqual(moweyds['ships'], ['tfmars', 'twilight'])
+        self.assertEqual(terrans['ships'], [])
+        self.assertNotIn('ship-entry', moweyds['vp'])
 
     def test_unknown_evidence_does_not_become_zero_or_match_setup_filters(self):
         for plot in PLOTS:
