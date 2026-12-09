@@ -37,7 +37,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from gaia_stats.bga import BGA_FEDERATIONS, FACTIONS, normalize
+from gaia_stats.bga import BGA_FEDERATIONS, BGA_TECHNOLOGIES, FACTIONS, normalize
 from gaia_stats.openings import lost_fleet_starting_ships
 
 BGA = "https://en.boardgamearena.com"
@@ -81,6 +81,7 @@ SHIP = {15: 'eclipse', 16: 'tfmars', 17: 'rebellion', 18: 'twilight'}
 BGA_FEDERATION_STRINGS = {str(i): tile for i, tile in BGA_FEDERATIONS.items()}
 FEDERATION_BACKFILL_BATCH = 4
 FEDERATION_BACKFILL_PREFIX = 'r1-federation-v1:'
+OPENING_BACKFILL_PREFIX = 'r1-opening-v1:'
 
 
 def http(url, data=None, headers=None, cookies=None, timeout=60):
@@ -290,6 +291,54 @@ def taken_federations(events, roster):
 def bump(ledger, key, value):
     if value:
         ledger[key] = ledger.get(key, 0) + value
+
+
+def taken_technologies(events, roster):
+    """Round 1 tech holdings from actual acquisition events, per seat.
+
+    The BGA replay client pushes notifyGainTech(args.playerId, args.techId);
+    args.coverupTechId names the basic tile an advanced tile covers. A basic
+    tile covered before the boundary is not face-up, so it leaves the basic
+    list and increments the seat's cover count. Unknown IDs, duplicate basic
+    tiles (rules forbid owning two copies) or a cover of an unowned tile make
+    the affected list incomplete: it is reported as None, never guessed.
+    """
+    result = {name: {'basic': [], 'advanced': [], 'covers': 0,
+                     'ok_basic': True, 'ok_advanced': True} for name in roster.values()}
+    for event in events:
+        if event.get('type') != 'notifyGainTech':
+            continue
+        args = event.get('args')
+        if not isinstance(args, dict):
+            continue
+        name = roster.get(str(args.get('playerId')))
+        if name is None and isinstance(args.get('player_name'), str) and args['player_name'] in result:
+            name = args['player_name']
+        if name is None:
+            continue
+        seat = result[name]
+        tech = args.get('techId')
+        cover = args.get('coverupTechId') or 0
+        canonical = BGA_TECHNOLOGIES.get(tech) if type(tech) is int else None
+        basic = type(tech) is int and (1 <= tech <= 9 or 40 <= tech <= 42)
+        if canonical is None:
+            seat['ok_basic' if basic else 'ok_advanced'] = False
+            continue
+        if basic:
+            if canonical in seat['basic']:
+                seat['ok_basic'] = False
+            else:
+                seat['basic'].append(canonical)
+        else:
+            seat['advanced'].append(canonical)
+        if cover:
+            covered = BGA_TECHNOLOGIES.get(cover) if type(cover) is int else None
+            if covered not in seat['basic']:
+                seat['ok_basic'] = False
+            else:
+                seat['basic'].remove(covered)
+                seat['covers'] += 1
+    return result
 
 
 def option_value(infos, option_id):
@@ -524,14 +573,28 @@ def extract(table, log, infos):
         if len(tiles) == seat['federation_count'] and None not in tiles and not gleens_missing:
             seat['federations'] = sorted(tiles)
 
+    tech_tiles = taken_technologies(events[:r1_end + 1], roster)
+    for name, seat in seats.items():
+        evidence = tech_tiles[name]
+        # Every advanced acquisition is counted, so the exact list must
+        # reconcile with the recorded count before it may be published.
+        if evidence['ok_advanced'] and len(evidence['advanced']) == seat['advanced_count']:
+            seat['advanced'] = sorted(evidence['advanced'])
+        # basic_count counts round-one acquisitions; a tile covered by an
+        # advanced tile within round one is not face-up at the boundary.
+        if (evidence['ok_basic']
+                and len(evidence['basic']) + evidence['covers'] == seat['basic_count']):
+            seat['basic'] = sorted(evidence['basic'])
+
     game = {'table': str(table), 'ruleset': 'lost-fleet', 'finished': True,
             'rounds': 6, 'seats': []}
     for seat in seats.values():
         evidence = {k: seat[k] for k in (
             'faction', 'final_vp', 'bid_vp', 'vp', 'starting', 'buildings',
             'tracks', 'ships', 'basic_count', 'advanced_count', 'federation_count')}
-        if 'federations' in seat:
-            evidence['federations'] = seat['federations']
+        for dim in ('federations', 'basic', 'advanced'):
+            if dim in seat:
+                evidence[dim] = seat[dim]
         game['seats'].append(evidence)
     return game
 
@@ -579,6 +642,39 @@ def enrich_federations(original, replay):
     return {**original, 'seats': output}
 
 
+def needs_technologies(game):
+    return any('basic' not in s or 'advanced' not in s for s in game['seats'])
+
+
+def opening_backfill_queue(games, state):
+    """One combined replay fetch fills every missing Round 1 opening identity.
+
+    Covers both federation tokens and tech tiles, so a table is never fetched
+    twice for separate evidence passes. Each table is attempted at most once
+    per evidence version; a quota refusal never records an attempt.
+    """
+    return sorted((int(g['table']) for g in games
+                   if (needs_federations(g) or needs_technologies(g)) and
+                   OPENING_BACKFILL_PREFIX + g['table'] not in state),
+                  reverse=True)[:FEDERATION_BACKFILL_BATCH]
+
+
+def enrich_opening(original, replay):
+    """Apply every newly verified Round 1 identity; preserve everything else."""
+    enriched = enrich_federations(original, replay)
+    replay_seats = {s['faction']: s for s in replay['seats']}
+    output = []
+    for old in enriched['seats']:
+        new = replay_seats[old['faction']]
+        for dim, field in (('basic', 'basic_count'), ('advanced', 'advanced_count')):
+            if old[field] != new[field]:
+                raise ValueError('replay does not match published tile counts')
+            if dim not in old and dim in new:
+                old = {**old, dim: new[dim]}
+        output.append(old)
+    return {**enriched, 'seats': output}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, default=Path('data/bga-lost-fleet.json'))
@@ -592,6 +688,8 @@ def main():
     parser.add_argument('--limit', type=int, help='extract at most N games (newest first)')
     parser.add_argument('--backfill-federations', action='store_true',
                         help='enrich only existing tables in an isolated copy of the supplement')
+    parser.add_argument('--backfill-openings', action='store_true',
+                        help='enrich all missing Round 1 identities (federations and tech tiles)')
     args = parser.parse_args()
 
     session = Session(args.cookies, os.environ.get('BGA_USER'), os.environ.get('BGA_PASSWORD'))
@@ -602,12 +700,14 @@ def main():
         state = json.loads(args.state.read_text())
     original = {game['table']: game for game in existing}
     migration = set()
-    if args.backfill_federations:
+    if args.backfill_federations or args.backfill_openings:
         if not existing:
-            parser.error('--backfill-federations requires a copy of an existing supplement in --out')
+            parser.error('backfill requires a copy of an existing supplement in --out')
         wanted = {int(t) for t in args.tables.split(',')} if args.tables else None
-        meta_games = sorted((int(g['table']) for g in existing if needs_federations(g) and
-                             (wanted is None or int(g['table']) in wanted)), reverse=True)
+        meta_games = sorted((int(g['table']) for g in existing
+                             if (args.backfill_openings and needs_technologies(g)) or needs_federations(g)),
+                            reverse=True)
+        meta_games = [t for t in meta_games if wanted is None or t in wanted]
     elif args.tables:
         wanted = {int(t) for t in args.tables.split(',')}
         meta_games = sorted(wanted, reverse=True)
@@ -646,7 +746,7 @@ def main():
             # Give already finished live games priority over the migration,
             # and the small migration priority over historical discovery retries.
             if args.limit is None:
-                migration = set(federation_backfill_queue(existing, state))
+                migration = set(opening_backfill_queue(existing, state))
             live = {t for t in meta_games if str(t) not in original}
             retries = {t for t in retry_ids if str(t) not in original} - live
             meta_games = sorted(live, reverse=True) + sorted(migration, reverse=True) + sorted(retries, reverse=True)
@@ -677,7 +777,7 @@ def main():
         and a kill or crash never discards finished work."""
         merged = {game['table']: game for game in existing}
         for game in games:
-            if (args.backfill_federations or int(game['table']) in migration):
+            if (args.backfill_federations or args.backfill_openings or int(game['table']) in migration):
                 merged[game['table']] = game
             else:
                 merged.setdefault(game['table'], game)
@@ -698,7 +798,7 @@ def main():
         # --retry; bulk-recovery tables keep their retryable skip marking.
         previous = state.get(str(table))
         watched = previous in ('watching', 'settling')
-        enriching = args.backfill_federations or table in migration
+        enriching = args.backfill_federations or args.backfill_openings or table in migration
         try:
             infos = session.table_info(table)
             # Reject tables that never produced a game from their official
@@ -717,14 +817,14 @@ def main():
             # the run and burning fresh replay quota on it every cycle.
             normalize({'schema_version': 1, 'games': [game]})
             if enriching:
-                enriched = enrich_federations(original[game['table']], game)
+                enriched = enrich_opening(original[game['table']], game)
                 if enriched == original[game['table']]:
                     entry['status'] = 'skipped'
-                    entry['reason'] = 'no new verified federation identities'
+                    entry['reason'] = 'no new verified opening identities'
                 else:
                     games.append(enriched)
                 if table in migration:
-                    state[FEDERATION_BACKFILL_PREFIX + str(table)] = 'checked'
+                    state[OPENING_BACKFILL_PREFIX + str(table)] = 'checked'
             elif game['table'] in have:
                 entry['status'] = 'skipped'
                 entry['reason'] = 'already published'
@@ -754,7 +854,7 @@ def main():
             transient = watched and (str(error).startswith('archive log unavailable')
                                      or str(error).startswith('no official scores'))
             if table in migration:
-                state[FEDERATION_BACKFILL_PREFIX + str(table)] = 'checked'
+                state[OPENING_BACKFILL_PREFIX + str(table)] = 'checked'
             if not enriching:
                 state[str(table)] = ('settling' if transient
                                      else 'skipped:' + entry['reason'][:120])

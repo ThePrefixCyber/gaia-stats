@@ -22,6 +22,24 @@ BGA_FEDERATIONS = {
     14: 'ship-fed-orequic', 15: 'ship-fed-credit', 16: 'ship-fed-knowledge', 17: 'ship-fed-power',
 }
 FEDERATIONS = frozenset(BGA_FEDERATIONS.values())
+# BGA tech IDs from the replay client's getTechTooltip (gpj-bonusTiles.js),
+# cross-validated against observed in-log effects: immediate resource/VP grants
+# (IDs 1, 2, 3, 42), per-structure VP/ore formulas (IDs 13, 14, 15, 16, 17, 18,
+# 30, 31) and recurring research/build grants (IDs 22, 23, 24). The numeric
+# order is NOT the canonical tile order; never map by number alone.
+BGA_TECHNOLOGIES = {
+    1: 'tech1', 2: 'tech2', 3: 'tech4', 4: 'tech7', 5: 'tech3',
+    6: 'tech5', 7: 'tech6', 8: 'tech8', 9: 'tech9',
+    10: 'advtech3', 11: 'advtech11', 12: 'advtech13', 13: 'advtech4',
+    14: 'advtech6', 15: 'advtech10', 16: 'advtech8', 17: 'advtech12',
+    18: 'advtech9', 19: 'advtech1', 20: 'advtech5', 21: 'advtech7',
+    22: 'advtech2', 23: 'advtech14', 24: 'advtech15',
+    30: 'advtech-big', 31: 'advtech-deep', 32: 'advtech-deeppass',
+    33: 'advtech-asteroidpass', 34: 'advtech-terra', 35: 'advtech-qaction',
+    40: 'ship-tech-terraform', 41: 'ship-tech-range', 42: 'ship-tech-resource',
+}
+BASIC_TILES = frozenset(t for i, t in BGA_TECHNOLOGIES.items() if 1 <= i <= 9 or 40 <= i <= 42)
+ADVANCED_TILES = frozenset(t for i, t in BGA_TECHNOLOGIES.items() if 10 <= i <= 39)
 
 
 def opted_in(filters):
@@ -61,7 +79,7 @@ def normalize(payload):
                  'BGA supplement requires two to four seats')
         factions = set()
         for seat in seats:
-            _require(isinstance(seat, dict) and set(seat) - {'federations'} == {
+            _require(isinstance(seat, dict) and set(seat) - {'federations', 'basic', 'advanced'} == {
                 'faction', 'final_vp', 'bid_vp', 'vp', 'starting', 'buildings', 'ships', 'tracks',
                 'basic_count', 'advanced_count', 'federation_count'
             }, 'Invalid BGA seat evidence')
@@ -88,6 +106,21 @@ def normalize(payload):
                 _require(isinstance(tiles, list) and len(tiles) == seat['federation_count'] and
                          all(isinstance(t, str) and t in FEDERATIONS for t in tiles),
                          'Invalid BGA federation tile evidence')
+            # Exact tile identities are optional; counts remain mandatory.
+            # A face-up basic list can be shorter than basic_count because a
+            # basic tile covered by an advanced tile is no longer face-up.
+            for dim, field, known in (('basic', 'basic_count', BASIC_TILES),
+                                      ('advanced', 'advanced_count', ADVANCED_TILES)):
+                if dim not in seat:
+                    continue
+                tiles = seat[dim]
+                _require(isinstance(tiles, list) and len(tiles) == len(set(tiles)) and
+                         all(isinstance(t, str) and t in known for t in tiles),
+                         'Invalid BGA ' + dim + ' tile evidence')
+                if dim == 'advanced':
+                    _require(len(tiles) == seat[field], 'Invalid BGA advanced tile evidence')
+                else:
+                    _require(len(tiles) <= seat[field], 'Invalid BGA basic tile evidence')
             ships = seat['ships']
             _require(isinstance(ships, list) and all(isinstance(s, str) and s in SHIPS for s in ships)
                      and len(ships) == len(set(ships)), 'Invalid BGA ship evidence')
@@ -106,6 +139,9 @@ def normalize(payload):
                     profile[dim] = []
             if 'federations' in seat:
                 profile['federations'] = sorted(seat['federations'])
+            for dim in ('basic', 'advanced'):
+                if dim in seat:
+                    profile[dim] = sorted(seat[dim])
             out.append({
                 'source': 'bga', 'game_id': 'bga:' + table, 'ruleset': 'lost-fleet',
                 'player_count': len(seats),

@@ -9,8 +9,8 @@ from unittest.mock import patch
 from gaia_stats.bga import normalize
 from test_bga_supplement import fixture
 from tools.bga_lost_fleet_extract import (
-    FEDERATION_BACKFILL_PREFIX, LOGS, ReplayLimit, Session, enrich_federations,
-    federation_backfill_queue, main, needs_federations, taken_federations,
+    FEDERATION_BACKFILL_PREFIX, LOGS, OPENING_BACKFILL_PREFIX, ReplayLimit, Session,
+    enrich_federations, federation_backfill_queue, main, needs_federations, taken_federations,
 )
 
 
@@ -88,7 +88,7 @@ class BgaFederationTests(unittest.TestCase):
                 main()
             self.assertEqual(client.fetch_log.call_count, 2)
             self.assertTrue(state.with_suffix('.cooldown').exists())
-            self.assertEqual(json.loads(state.read_text()), {FEDERATION_BACKFILL_PREFIX + '654321': 'checked'})
+            self.assertEqual(json.loads(state.read_text()), {OPENING_BACKFILL_PREFIX + '654321': 'checked'})
             self.assertEqual(json.loads(report.read_text())['games'][-1]['status'], 'postponed')
             old['games'][1] = enriched
             self.assertEqual(json.loads(out.read_text()), old)

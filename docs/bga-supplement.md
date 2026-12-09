@@ -51,3 +51,29 @@ only federation fields. It stops immediately if BGA rejects a replay request
 for rate limiting; do not retry the batch until the quota is available.
 Do not write the candidate over a supplement that the live collector may be
 updating. Any later publication must preserve rows added since the snapshot.
+
+## Round 1 tech tile evidence
+
+The extractor reads `notifyGainTech` before the Round 1 boundary: `playerId`
+and `techId` identify each acquisition, and `coverupTechId` names the basic
+tile an advanced tile covers. A basic tile covered before the boundary is not
+face-up, so it leaves the basic list; `basic_count` still counts the
+acquisition. Lists are published only when every ID is recognised and the
+list reconciles with the recorded counts (advanced: exact length; basic:
+face-up plus covers equals acquisitions). Otherwise the seat keeps the
+unknown category.
+
+BGA IDs come from the replay client's `getTechTooltip` table in
+`gpj-bonusTiles.js`, **not** from numeric order: BGA 3 is the immediate 7 VP
+tile (canonical tech4), BGA 4 is the Gaia-mine tile (tech7), BGA 5 is the
+power-value tile (tech3). The table was independently cross-validated against
+observed in-log effects over 25 cached replays: immediate resource/VP grants
+(IDs 1, 2, 3, 42), per-structure VP/ore formulas (IDs 13, 14, 15, 16, 17, 18,
+30, 31) and recurring research/build grants (IDs 22, 23, 24).
+
+The scheduled migration uses one combined `r1-opening-v1:` pass: a table is
+revisited only when federation or tech evidence is missing, so a single replay
+fetch fills both. `--backfill-openings` is the manual equivalent for a
+candidate copy and also fills verified empty lists. Tech enrichment requires
+the replay to agree with the published tile counts as well as factions,
+scores and Round 1 buildings.
