@@ -80,6 +80,20 @@ class BgaSupplementTests(unittest.TestCase):
         self.assertEqual((n['score'],n['score_before_bid'],n['rank'],n['win_share']), ('140','145','1','0.5'))
         self.assertNotIn(b'score_before_bid', self.request('export')[1])
 
+    def test_game_links_respect_bga_opt_in_faction_and_player_count(self):
+        scope = {'player_count': '4', 'faction': 'nevlas',
+                 'game_path': '[["tracks","count",1],["tracks","identity",[1,0,0,0,0,0]]]'}
+        off = self.body('opening-games', **scope)['items']
+        on = self.body('opening-games', include_bga='1', **scope)['items']
+        self.assertFalse(any(r['source'] == 'BGA' for r in off))
+        self.assertEqual([r['label'] for r in on if r['source'] == 'BGA'], ['123456', '654321'])
+        self.assertTrue(all(r['faction'] == 'nevlas' for r in on))
+        self.assertEqual([r['score'] for r in on], sorted((r['score'] for r in on), reverse=True))
+        for filter_name, value in (('min_elo', '100'), ('player_count', '3')):
+            changed = {**scope, filter_name: value}
+            self.assertFalse(any(r['source'] == 'BGA' for r in
+                                 self.body('opening-games', include_bga='1', **changed)['items']))
+
     def test_unknown_evidence_does_not_become_zero_or_match_setup_filters(self):
         for plot in PLOTS:
             result = self.body('stats', include_bga='1', plot=plot)

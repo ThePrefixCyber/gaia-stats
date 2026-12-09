@@ -20,7 +20,7 @@ function text(tag,value){const n=document.createElement(tag);n.textContent=value
 function button(value,func,name){const node=text('button',value);node.type='button';if(name)node.setAttribute('aria-label',name);node.onclick=func;return node;}
 function nodeFor(key){return [...$('dimensions').children].find(n=>n.dataset.key===key);}
 function changed(focusKey){
- remember();path=[];page=0;controls();
+ remember();if(path.length)resetGames();path=[];page=0;controls();
  if(focusKey)nodeFor(focusKey)?.querySelector('input')?.focus();
  refreshView();
 }
@@ -96,7 +96,7 @@ function getWorker(){
  };
  return worker;
 }
-function showError(message){metadata=null;view=null;$('plot').setAttribute('aria-busy','false');$('status').textContent=message;$('details').hidden=true;$('coverage').textContent='';$('breadcrumbs').replaceChildren();queuePaint();}
+function showError(message){resetGames();$('game-list').hidden=true;metadata=null;view=null;$('plot').setAttribute('aria-busy','false');$('status').textContent=message;$('details').hidden=true;$('coverage').textContent='';$('breadcrumbs').replaceChildren();queuePaint();}
 function syncVariant(){
  const field=form.elements.lf_2p_4qic_mode;
  const visible=form.elements.ruleset.value==='lost-fleet'&&['','2'].includes(form.elements.player_count.value);
@@ -118,6 +118,7 @@ function load(){
  try{
   const q=query(),serialized=q.toString();
   if(metadata&&filtersUsed===serialized)return;
+  resetGames();$('game-list').hidden=true;
   filtersUsed=serialized;faction=q.get('faction')||'';mode=q.get('ruleset');metadata=null;view=null;path=[];page=0;
   const url=new URL(location.href);
   for(const key of ['ruleset','player_count','faction','min_elo','lf_2p_4qic_mode','include_bga'])url.searchParams.delete(key);
@@ -147,9 +148,9 @@ function drillPath(ids){
   ids=ids.slice(0,-1);
   revealGroups=true;
  }
- path.push(...ids);page=0;refreshView();
+ resetGames();path.push(...ids);page=0;refreshView();
 }
-function retreat(depth){path=path.slice(0,depth);page=0;refreshView();}
+function retreat(depth){resetGames();path=path.slice(0,depth);page=0;refreshView();}
 const shortBuildingNames=['Mine','TS','RL','PI','AC1','AC2'];
 const buildingSummary=value=>value?.map((n,i)=>({n,i})).reverse()
  .filter(({n})=>n>0).map(({n,i})=>n+' '+(i===0&&n!==1?'Mines':shortBuildingNames[i])).join(', ')||'No buildings';
@@ -180,6 +181,70 @@ function sortTable(key){
 }
 for(const heading of document.querySelectorAll('th[data-sort]'))
  heading.querySelector('button').onclick=()=>sortTable(heading.dataset.sort);
+const GAME_PAGE=50;
+let gameOffset=0, gameKey='', gameController, gameTimer;
+function resetGames(){
+ gameController?.abort();clearTimeout(gameTimer);gameOffset=0;gameKey='';
+ $('game-table').hidden=true;$('game-paging').hidden=true;
+ $('game-rows').replaceChildren();$('game-status').textContent='Loading games…';
+}
+function gameScope(crumbs){
+ return crumbs.map(c=>{
+  const dim=c.dimension;
+  if(c.value===null)return [dim,'missing',null];
+  if(dim==='buildings'){
+   if(c.family!==undefined)return [dim,'family',c.family];
+   if(c.end)return [dim,'end',null];
+   if(!c.value.length)return [dim,'empty',null];
+   const slot=c.value.findIndex(n=>n>0);
+   return [dim,'piece',[slot,c.value[slot]]];
+  }
+  return c.kind==='count'?[dim,'count',c.count]:[dim,'identity',c.value];
+ });
+}
+function updateGames(focus=false){
+ $('game-list').hidden=!view?.total.samples;
+ if($('game-list').hidden){resetGames();return;}
+ const q=new URLSearchParams(filtersUsed);
+ if(view.crumbs.length)q.set('game_path',JSON.stringify(gameScope(view.crumbs)));
+ if(gameOffset)q.set('offset',gameOffset);
+ const key=q.toString();
+ if(gameKey===key)return;
+ gameKey=key;clearTimeout(gameTimer);gameController?.abort();
+ const controller=gameController=new AbortController(),offset=gameOffset;
+ // Keep the chart and its controls off the game-list fetch path.
+ gameTimer=setTimeout(async()=>{
+  try{
+   const response=await fetch('/cohort/api/opening-games?'+key,{signal:controller.signal});
+   if(!response.ok)throw Error('Game list unavailable');
+   const {items,more}=await response.json();
+   if(controller.signal.aborted)return;
+   $('game-rows').replaceChildren(...items.map(game=>{
+    const tr=text('tr',''), td=text('td',''), link=text('a',game.source+' · '+game.label);
+    link.href=game.url;link.target='_blank';link.rel='noopener noreferrer';td.append(link);
+    tr.append(td,text('td',prettyFaction(game.faction)),text('td',counter(game.score)));
+    return tr;
+   }));
+   $('game-table').hidden=!items.length;
+   $('game-status').textContent=items.length?'Games '+counter(offset+1)+'–'+counter(offset+items.length):'No game links in this view.';
+   $('game-paging').hidden=!offset&&!more;
+   $('game-previous').disabled=!offset;$('game-next').disabled=!more;
+   if(focus)$('game-list-title').focus();
+  }catch(error){
+   if(controller.signal.aborted)return;
+   gameKey='';$('game-status').textContent='Could not load game links. ';
+   $('game-status').append(button('Retry',()=>updateGames()));
+  }
+ },65);
+}
+for(const [id,change] of [['game-previous',-GAME_PAGE],['game-next',GAME_PAGE]]){
+ $(id).onclick=()=>{
+  gameOffset=Math.max(0,gameOffset+change);
+  $('game-status').textContent='Loading games…';
+  $('game-previous').disabled=true;$('game-next').disabled=true;
+  updateGames(true);
+ };
+}
 function updateScreen(){
  const {total,items,groupCount}=view, nav=$('breadcrumbs'), active=viewKeys();
  nav.replaceChildren(path.length?button('All openings',()=>retreat(0)):text('strong','All openings'));
@@ -204,7 +269,7 @@ function updateScreen(){
  }));
  $('previous').disabled=page<=0;$('next').disabled=page>=view.lastPage;
  if(revealGroups){revealGroups=false;showGroups();}
- $('plot').setAttribute('aria-busy','false');queuePaint();
+ $('plot').setAttribute('aria-busy','false');queuePaint();updateGames();
 }
 $('previous').onclick=()=>{page--;refreshView();};
 $('next').onclick=()=>{page++;refreshView();};
@@ -224,6 +289,14 @@ if(/^0*[1-9][0-9]*$/.test(params.get('min_elo')||''))form.elements.min_elo.value
 const canvas=$('mosaic'),ctx=canvas.getContext('2d'),imageCache=new Map();
 let pendingFrame=0,tiles=[];
 const colorStops=[[0,'#ff3b30'],[100,'#d1d5db'],[150,'#5b8ac6'],[200,'#081d58'],[225,'#166534'],[300,'#22c55e']];
+// Canvas and legend use the same stops and the same VP-to-position scale.
+const legend=$('legend'),legendPosition=vp=>100*vp/300+'%';
+legend.querySelector('i').style.background='linear-gradient(90deg,'+
+ colorStops.map(([vp,hex])=>hex+' '+legendPosition(vp)).join(',')+')';
+for(const vp of [0,100,200,300]){
+ const tick=text('span',vp===300?'300 VP':vp);tick.style.left=legendPosition(vp);
+ legend.querySelector('.legend-ticks').append(tick);
+}
 const rgb=hex=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));
 function color(score){
  if(score==null)return '#e8edf3';
@@ -360,7 +433,7 @@ function paint(){
   tiles.push({cell,x,y,w,h,ids:nextIds,parts:nextParts});
   if(cell.children?.length&&w>=50&&h>=57){
    const band=Math.min(32,Math.max(22,h*.12)), rim=depth===0?4:2.5;
-   ctx.fillStyle=depth===0?'#122f49':'#4a6480';ctx.fillRect(x,y,w,h);
+   ctx.fillStyle=color(mean(cell));ctx.fillRect(x,y,w,h);
    drawLabel(cell,x+rim,y,w-rim*2,band,false);
    ctx.fillStyle='#e7eef5';ctx.fillRect(x+rim,y+band,w-rim*2,h-band-rim);
    for(const child of partition(cell.children,x+rim,y+band,w-rim*2,h-band-rim))

@@ -67,7 +67,7 @@ class Application:
             return self.dataset, self.version
 
     def opening_response(self, filters):
-        from .openings import accepted_lf_fallback, base_signatures, checked_filters, lf_signatures, report, sidecar_version
+        from .openings import base_signatures, checked_filters, lf_signatures, report, sidecar_version
         elo = checked_filters(filters)
         mode = filters['ruleset']
         if mode == 'base' and self.base_cohort is None:
@@ -90,11 +90,9 @@ class Application:
                     self.base_cohort, filters, elo, self.opening_sidecar if supplemental else None,
                     self.opening_identity)
             else:
-                if not self.opening_fallback or self.opening_fallback[0] != version:
-                    fallback = accepted_lf_fallback(self.opening_archive, dataset['rows']) if self.opening_archive else {}
-                    self.opening_fallback = (version, fallback)
                 from itertools import chain
-                signatures = lf_signatures(chain(dataset['rows'], bga_rows), filters, elo, self.opening_fallback[1])
+                signatures = lf_signatures(chain(dataset['rows'], bga_rows), filters, elo,
+                                           self.opening_fallback_for(dataset, version))
             body = json.dumps(report(signatures, mode), separators=(',', ':'), allow_nan=False).encode()
             result = body, 'application/json'
             if len(body) <= 2 * 1024 * 1024:
@@ -103,9 +101,42 @@ class Application:
                     self.opening_cache.popitem(last=False)
             return result
 
+    def opening_fallback_for(self, dataset, version):
+        # Caller holds opening_lock; use the same raw-state fallback for both views.
+        from .openings import accepted_lf_fallback
+        if not self.opening_fallback or self.opening_fallback[0] != version:
+            fallback = accepted_lf_fallback(self.opening_archive, dataset['rows']) if self.opening_archive else {}
+            self.opening_fallback = (version, fallback)
+        return self.opening_fallback[1]
+
+    def opening_games_response(self, filters):
+        from contextlib import closing
+        from itertools import chain
+        from .openings import base_signatures, game_list_filters, game_page, lf_signatures
+        filters, elo, path, offset = game_list_filters(filters)
+        if filters['ruleset'] == 'base':
+            if self.base_cohort is None:
+                raise ValueError('Base cohort database not configured')
+            observations = base_signatures(self.base_cohort, filters, elo, self.opening_sidecar,
+                                           self.opening_identity, games=True, need_profile=bool(path))
+        else:
+            dataset, version = self.load_snapshot()
+            bga_rows = self.bga.snapshot()[1] if opted_in(filters) else ()
+            with self.opening_lock:
+                fallback = self.opening_fallback_for(dataset, version)
+            rows = sorted((r for r in chain(dataset['rows'], bga_rows)
+                           if type(r.get('score')) in (float, int)),
+                          key=lambda r: (-r['score'], r['game_id'], r['faction']))
+            observations = lf_signatures(rows, filters, elo, fallback, games=True)
+        with closing(observations):
+            result = game_page(observations, path, offset)
+        return json.dumps(result, allow_nan=False).encode(), 'application/json'
+
     def cohort_response(self, path, filters):
         if filters.get('include_bga') not in (None, '1'):
             raise ValueError('include_bga must be 1 when specified')
+        if path == '/cohort/api/opening-games':
+            return self.opening_games_response(filters)
         if path == '/cohort/api/openings':
             return self.opening_response(filters)
         from .cohort import OPENING_EXPLORER_ASSETS, response

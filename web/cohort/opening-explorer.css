@@ -11,7 +11,11 @@ button{cursor:pointer;font-weight:650}button:hover:not(:disabled){background:#e9
 .dimension[data-target=true]{outline:2px dashed #245a83}.dimension label{display:flex;align-items:center;gap:5px;padding:3px;font-size:.85rem;white-space:nowrap;cursor:pointer}.dimension input{margin:0;accent-color:#185f97}
 .grip,.arrow{border:0;background:transparent;padding:3px 5px;font-size:.87rem;min-height:34px}.grip{touch-action:none;cursor:grab}.grip:active{cursor:grabbing}
 .plot-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}.plot-head nav{display:flex;gap:4px;align-items:center;flex-wrap:wrap}.plot-head nav button{padding:3px 7px;font-size:.82rem}.current{font-size:.82rem;font-weight:700;overflow-wrap:anywhere}
-#legend{display:flex;gap:5px;align-items:center;font-size:.74rem;color:#38546d}#legend i{width:116px;height:9px;border-radius:9px;background:linear-gradient(90deg,#ff3b30,#d1d5db 33%,#081d58 66%,#22c55e)}
+#legend{width:min(205px,100%);padding:3px 23px 0 12px;font-size:.74rem;color:#38546d;font-variant-numeric:tabular-nums}
+#legend i{display:block;height:9px;border-radius:3px}
+.legend-ticks{position:relative;height:22px}
+.legend-ticks span{position:absolute;top:5px;transform:translateX(-50%);white-space:nowrap}
+.legend-ticks span::before{content:"";position:absolute;top:-5px;left:50%;height:4px;border-left:1px solid #677d90}
 #status{min-height:1.5em;font-size:.88rem;color:#405e79}#canvas-host{position:relative;max-width:100%;overflow:hidden;border-radius:8px}
 #mosaic{display:block;width:100%;height:clamp(370px,62vh,720px);background:#f1f5f8}#plot[aria-busy=true] canvas{opacity:.45;pointer-events:none}
 #tooltip{position:absolute;z-index:2;max-width:min(290px,85%);background:#0b2239;color:white;border-radius:8px;padding:8px;font-size:.8rem;pointer-events:none;overflow-wrap:anywhere;box-shadow:0 3px 8px #1235}
@@ -32,3 +36,11 @@ button{cursor:pointer;font-weight:650}button:hover:not(:disabled){background:#e9
 .details th[aria-sort=ascending] .sort-indicator::after{content:" ▲";color:#164f7e}
 .details th[aria-sort=descending] .sort-indicator::after{content:" ▼";color:#164f7e}
 #hover-outline{position:absolute;z-index:1;pointer-events:none;box-shadow:inset 0 0 0 2px #fff,inset 0 0 0 4px #18334d}
+
+#game-list{margin-top:16px;border-top:1px solid #dce5ee}
+#game-list h2{margin-top:6px}
+#game-list th:nth-child(2),#game-list td:nth-child(2){text-align:left}
+#game-list td:first-child{width:auto}
+#game-list td:last-child{white-space:nowrap}
+#game-list a{display:inline-block;padding:4px 0;text-underline-offset:2px}
+#game-paging[hidden]{display:none}

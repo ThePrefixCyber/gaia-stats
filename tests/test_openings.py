@@ -5,6 +5,7 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+from urllib.parse import urlencode
 import sqlite3
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ from gaia_stats.analysis import normalize
 from gaia_stats.base_cohort import build
 from gaia_stats.cohort import enrich
 from gaia_stats.openings import (
-    DIMENSIONS, accepted_lf_fallback, reconstruct, report,
+    DIMENSIONS, accepted_lf_fallback, game_page, reconstruct, report,
 )
 from gaia_stats.opening_sidecar import build as derive_sidecar
 from gaia_stats.releases import insert_game
@@ -125,12 +126,51 @@ class ApiTests(unittest.TestCase):
                        ('lost-fleet', 'accepted', raw['slug'], hashlib.sha256(raw_file.read_bytes()).hexdigest()))
         self.app = Application(self.lf, base_cohort=self.base, seed_missing=False, opening_archive=self.archive)
 
-    def get(self, query, status=200):
+    def get(self, query, status=200, endpoint='openings'):
         actual = []
-        payload = b''.join(self.app({'REQUEST_METHOD': 'GET', 'PATH_INFO': '/cohort/api/openings',
+        payload = b''.join(self.app({'REQUEST_METHOD': 'GET', 'PATH_INFO': '/cohort/api/' + endpoint,
                                     'QUERY_STRING': query}, lambda result, headers: actual.append(result)))
         self.assertEqual(actual[0].split()[0], str(status))
         return json.loads(payload)
+
+    def test_game_links_follow_real_chart_filters_and_fallback(self):
+        def links(**kwargs):
+            return self.get(urlencode({'ruleset': 'lost-fleet', **kwargs}), endpoint='opening-games')['items']
+        xenos = links(player_count=4, faction='xenos', game_path=json.dumps([
+            ['ships', 'count', 2], ['ships', 'identity', ['tfmars', 'twilight']],
+        ]))
+        self.assertEqual(len(xenos), 1)
+        self.assertEqual(xenos[0]['url'], 'https://www.boardgamers.space/game/Jubilant-rover-3041')
+        self.assertEqual(xenos[0]['faction'], 'xenos')
+        self.assertEqual(links(player_count=3), [])
+        self.assertEqual(links(faction='xenos', min_elo=99999), [])
+        self.assertEqual(links(faction='xenos', game_path='[["ships","count",0]]'), [])
+        self.assertEqual(len(links()), 1)  # four seats in one game
+        self.assertEqual(len(links(ruleset='base', game_path='[["tracks","missing",null]]')), 1)
+        self.assertEqual(links(ruleset='base', game_path='[["tracks","count",0]]'), [])
+        self.get(urlencode({'ruleset': 'base', 'game_path': '[["ships","identity",[{}]]]'}),
+                 400, 'opening-games')
+
+    def test_game_page_keeps_best_matching_seat_and_paginates_by_score(self):
+        def sig(buildings):
+            return (buildings, None, (), (), (), ())
+        rows = [
+            ('excluded', 'itars', 300, sig((2, 1, 0, 0, 0, 0))),
+            ('bga:938816665', 'space-giants', 228, sig((2, 0, 2, 0, 0, 0))),
+            ('bga:938816665', 'itars', 220, sig((2, 0, 2, 0, 0, 0))),
+            ('valid-[old]', 'terrans', 210, sig((2, 0, 2, 0, 0, 0))),
+            *((f'game-{i}', 'xenos', 200-i, sig((2, 0, 2, 0, 0, 0))) for i in range(60)),
+        ]
+        path = [['buildings', 'family', 2], ['buildings', 'piece', [2, 2]],
+                ['buildings', 'piece', [0, 2]], ['buildings', 'end', None]]
+        first, last = game_page(rows, path, 0), game_page(rows, path, 50)
+        self.assertTrue(first['more'])
+        self.assertFalse(last['more'])
+        merged = first['items'] + last['items']
+        self.assertEqual(len(merged), 62)
+        self.assertEqual([r['score'] for r in merged], [228, 210, *range(200, 140, -1)])
+        self.assertEqual(merged[0]['url'], 'https://boardgamearena.com/table?table=938816665')
+        self.assertTrue(merged[1]['url'].endswith('valid-%5Bold%5D'))
 
     def test_fixture_fallback_is_bounded_cached_and_aggregated(self):
         result = self.get('ruleset=lost-fleet&player_count=4')

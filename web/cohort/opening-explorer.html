@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Round 1 opening explorer · Gaia Stats</title>
-<link rel="stylesheet" href="/cohort/opening-explorer.css?v=hierarchy-2">
+<link rel="stylesheet" href="/cohort/opening-explorer.css?v=game-links-1">
 <script defer src="/cohort/tile-labels.js"></script>
 <script defer src="/cohort/opening-explorer-icons.js?v=hierarchy-2"></script>
-<script defer src="/cohort/opening-explorer.js?v=hierarchy-2"></script>
+<script defer src="/cohort/opening-explorer.js?v=game-links-1"></script>
 </head>
 <body><main>
 <header><a id="back" href="/">← Gaia Stats</a><p class="kicker">Opening analysis</p>
@@ -24,12 +24,19 @@
 </form>
 <section class="panel setup" aria-labelledby="group-title"><div class="setup-heading"><h2 id="group-title">Nesting order</h2><p id="group-help">Check what to include. Drag the grip to reorder from outermost to innermost, or use the arrow buttons.</p></div><ol id="dimensions" aria-describedby="group-help"></ol><p id="coverage"></p></section>
 <section id="plot" class="panel plot" aria-label="Opening comparison" aria-busy="true">
-<div class="plot-head"><nav id="breadcrumbs" aria-label="Opening path"></nav><span id="legend"><i aria-hidden="true"></i><span>0 · 100 · 200 · 300 VP</span></span></div>
+<div class="plot-head"><nav id="breadcrumbs" aria-label="Opening path"></nav><div id="legend" role="img" aria-label="Average final VP color scale: 0, 100, 200, and 300 VP"><i aria-hidden="true"></i><div class="legend-ticks" aria-hidden="true"></div></div></div>
 <p id="status" role="status" aria-live="polite">Loading opening data…</p>
 <div id="canvas-host"><canvas id="mosaic" aria-label="Opening treemap. An equivalent drill-down table follows."></canvas><div id="hover-outline" aria-hidden="true" hidden></div><div id="tooltip" hidden></div></div>
 <div id="details" class="details" hidden>
 <p id="page-info"></p><table><thead><tr><th scope="col" data-sort="label"><button type="button"><span id="dimension-heading">Opening</span><span class="sort-indicator" aria-hidden="true"></span></button></th><th scope="col" data-sort="samples"><button type="button">Observations<span class="sort-indicator" aria-hidden="true"></span></button></th><th scope="col" data-sort="vp"><button type="button">Avg. VP<span class="sort-indicator" aria-hidden="true"></span></button></th></tr></thead><tbody id="groups"></tbody></table>
 <div class="paging"><button id="previous" type="button">Previous</button><button id="next" type="button">Next</button></div>
-</div></section>
+</div>
+<section id="game-list" class="details" aria-labelledby="game-list-title" hidden>
+<h2 id="game-list-title" tabindex="-1">Games in this view</h2>
+<p>Sorted by final VP. If multiple players from one game match, the highest-scoring match is shown.</p>
+<p id="game-status" role="status"></p>
+<table id="game-table" hidden><thead><tr><th scope="col">Game</th><th scope="col">Faction</th><th scope="col">Final VP</th></tr></thead><tbody id="game-rows"></tbody></table>
+<div id="game-paging" class="paging" hidden><button id="game-previous" type="button">Previous games</button><button id="game-next" type="button">Next games</button></div>
+</section></section>
 <details class="panel notes"><summary>How to read this view</summary><p>Each observation is one player in a completed game. Buildings nest from highest to lowest: Academy 2, Academy 1, Planetary Institute, Research Lab, Trading Station, then Mine. Other categories group by count, then by the exact combination. Research counts are the sum of end-of-Round-1 levels, including starting levels. Scores are observed final net VP, not estimates of how much the opening caused.</p><p>“Not recorded” is not the same as none. Coverage shows how many observations have evidence for each category. A large treemap may combine small groups into “More”; every individual group remains available in the table. Each group’s header and border surround its subgroups. Hover for building totals and scores, or click or tap a box to open that group. Smaller subdivisions become visible as you drill down.</p></details>
 </main></body></html>

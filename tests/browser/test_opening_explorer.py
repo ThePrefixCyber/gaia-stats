@@ -18,6 +18,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright
 
+from gaia_stats.openings import game_list_filters, game_page
+
 ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / 'web' / 'cohort'
 URL_PATH = '/cohort/opening-explorer'
@@ -57,6 +59,16 @@ class OpeningExplorerBrowser(unittest.TestCase):
                 status = 200
                 if pathname == '/cohort/api/catalog':
                     body = b'{"faction":["baltaks","terrans","itars"]}'
+                    content_type = 'application/json'
+                elif pathname == '/cohort/api/opening-games':
+                    _, _, scope, offset = game_list_filters({key: val[0] for key, val in query.items()})
+                    rows = [
+                        ('PI-game', 'xenos', 244, ((2,0,0,1,0,0), None, None, None, None, ())),
+                        ('bga:938816665', 'space-giants', 228, ((2,0,2,0,0,0), None, None, None, None, ())),
+                        ('labs-two-mines', 'terrans', 200, ((2,0,2,0,0,0), None, None, None, None, ())),
+                        ('labs-three-mines', 'itars', 177, ((3,0,2,0,0,0), None, None, None, None, ())),
+                    ]
+                    body = json.dumps(game_page(rows, scope, offset)).encode()
                     content_type = 'application/json'
                 elif pathname == '/cohort/api/openings':
                     fixture.api_calls.append(query)
@@ -221,6 +233,24 @@ class OpeningExplorerBrowser(unittest.TestCase):
         self.page.mouse.move(x,bounds['y']+10)
         tip=self.page.locator('#tooltip')
         self.assertIn('Research Labs · building group · 6 observations',tip.inner_text())
+        self.assertEqual(canvas.evaluate("""(c,x)=>{
+            const d=c.getBoundingClientRect();
+            return [...c.getContext('2d').getImageData((x-d.left+35)*c.width/d.width,6,1,1).data];
+        }""", x), [70,111,171,255])  # RL group's 162.5 average VP
+        legend = self.page.locator('#legend')
+        positions = legend.evaluate("""el=>{
+          const bar=el.querySelector('i').getBoundingClientRect();
+          const ticks=[...el.querySelectorAll('.legend-ticks span')].map(t=>{
+            const b=t.getBoundingClientRect();
+            return [(b.x+b.width/2-bar.x)/bar.width,b.y-bar.bottom];
+          });
+          return ticks;
+        }""")
+        for i, (fraction, gap) in enumerate(positions):
+            self.assertAlmostEqual(fraction, i/3, delta=.005)
+            self.assertGreater(gap, 0)
+        self.page.locator('#game-rows a').first.wait_for()
+        self.assertIn('PI-game', self.page.locator('#game-rows a').first.inner_text())
         # Within 2 RL, locate the exact 2-mine subgroup. Test the actual hit
         # area rather than assuming a particular orientation from the tiler.
         point=self.page.evaluate("""() => {
@@ -241,6 +271,13 @@ class OpeningExplorerBrowser(unittest.TestCase):
         self.assertIn('2 × Research lab',crumbs)
         self.assertIn('2 × Mine',crumbs)
         self.assertIn('2 player-game observations',self.page.locator('#status').inner_text())
+        game_links=self.page.locator('#game-rows a')
+        self.page.wait_for_function("document.querySelector('#game-rows a')?.href.endsWith('938816665')")
+        self.assertEqual(game_links.all_inner_texts(), ['BGA · 938816665', 'BGS · labs-two-mines'])
+        self.assertEqual(self.page.locator('#game-rows td:last-child').all_inner_texts(), ['228', '200'])
+        self.assertEqual(game_links.nth(1).get_attribute('href'),
+                         'https://www.boardgamers.space/game/labs-two-mines')
+
         self.page.get_by_role('button',name='All openings').click(); self.ready()
         for name,direction,expected in [
             ('Observations','descending','Research Labs'),

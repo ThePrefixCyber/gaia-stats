@@ -10,7 +10,7 @@ import sqlite3
 
 from .analysis import QIC_MODES, variant_included
 from .chart_groups import STRUCTURE_ORDER, opening_configuration, technology_id
-from .identifiers import valid_slug
+from .identifiers import url_segment, valid_slug
 
 OPENING_REVISION = 1
 DIMENSIONS = ('buildings', 'basic', 'advanced', 'tracks', 'ships', 'federations')
@@ -274,7 +274,7 @@ def report(signatures, ruleset):
             'rows': [(*index, *aggregate) for index, aggregate in groups.items()]}
 
 
-def lf_signatures(rows, filters, elo, fallback):
+def lf_signatures(rows, filters, elo, fallback, *, games=False):
     for row in rows:
         if row['ruleset'] != 'lost-fleet' or not row.get('score_verified') or not variant_included(row, filters):
             continue
@@ -287,10 +287,15 @@ def lf_signatures(rows, filters, elo, fallback):
         state = row.get('round_one_opening') or fallback.get((row['game_id'], row['faction']))
         score = row.get('score')
         scored = isinstance(score, (float, int)) and math.isfinite(score)
-        yield dimensions(state, row.get('round_one_structures'), 'lost-fleet'), 1, int(scored), score if scored else 0
+        signature = dimensions(state, row.get('round_one_structures'), 'lost-fleet')
+        if games:
+            if scored:
+                yield row['game_id'], row['faction'], score, signature
+        else:
+            yield signature, 1, int(scored), score if scored else 0
 
 
-def base_signatures(path, filters, elo, sidecar=None, release=None):
+def base_signatures(path, filters, elo, sidecar=None, release=None, *, games=False, need_profile=True):
     from .base_cohort import connect
     clauses, params = [], []
     for key in ('player_count', 'faction'):
@@ -319,6 +324,19 @@ def base_signatures(path, filters, elo, sidecar=None, release=None):
         if supplemental:
             profile = f'coalesce({profile},c.profile)'
             join = ' LEFT JOIN opening_cache.openings c ON c.game_id=o.game_id AND c.faction=o.faction'
+        if games:
+            opening = f"{profile}, json_extract(o.payload,'$.round_one_structures')" if need_profile else 'NULL, NULL'
+            if not need_profile:
+                join = ''
+            sql = f"""SELECT o.game_id, o.faction, json_extract(o.payload,'$.score') AS score, {opening}
+                      FROM observations o{join}{where} ORDER BY score DESC, o.game_id, o.faction"""
+            for game_id, faction, score, state, structures in db.execute(sql, params):
+                if score is not None:
+                    signature = (dimensions(json.loads(state) if state else None,
+                                            json.loads(structures) if structures else None, 'base')
+                                 if need_profile else None)
+                    yield game_id, faction, score, signature
+            return
         sql = f"""SELECT opening, structures, count(*), count(score), coalesce(sum(score),0)
                   FROM (SELECT {profile} AS opening,
                                json_extract(o.payload,'$.round_one_structures') AS structures,
@@ -328,6 +346,100 @@ def base_signatures(path, filters, elo, sidecar=None, release=None):
         for opening, structures, count, score_n, score_sum in db.execute(sql, params):
             yield dimensions(json.loads(opening) if opening else None,
                              json.loads(structures) if structures else None, 'base'), count, score_n, score_sum
+
+
+GAME_PAGE_SIZE = 50
+
+
+def game_list_filters(filters):
+    """Decode the semantic breadcrumb, independent of per-response dictionary IDs."""
+    filters = dict(filters)
+    path_raw = filters.pop('game_path', '[]')
+    offset_raw = filters.pop('offset', '0')
+    elo = checked_filters(filters)
+    if len(path_raw) > 4096 or not re.fullmatch(r'[0-9]{1,6}', offset_raw):
+        raise ValueError('Invalid game list scope')
+    try:
+        path = json.loads(path_raw)
+    except (ValueError, RecursionError):
+        raise ValueError('Invalid game list scope') from None
+    if not isinstance(path, list) or len(path) > 18:
+        raise ValueError('Invalid game list scope')
+    for entry in path:
+        if not isinstance(entry, list) or len(entry) != 3:
+            raise ValueError('Invalid game list scope')
+        dim, kind, value = entry
+        if dim == 'buildings':
+            valid = ((kind == 'family' and type(value) is int and 0 <= value <= 5)
+                     or (kind == 'piece' and isinstance(value, list) and len(value) == 2
+                         and all(type(n) is int for n in value) and 0 <= value[0] <= 5 and 1 <= value[1] <= 252)
+                     or (kind in ('end', 'missing', 'empty') and value is None))
+        else:
+            valid = (dim in DIMENSIONS and (
+                (kind == 'count' and type(value) is int and 0 <= value <= 255)
+                or (kind == 'missing' and value is None)
+                or (kind == 'identity' and isinstance(value, list) and len(value) <= 64
+                    and all((type(x) is int and 0 <= x <= 255) if dim == 'tracks'
+                            else isinstance(x, str) and len(x) <= 100 for x in value))))
+        if not valid:
+            raise ValueError('Invalid game list scope')
+    return filters, elo, path, int(offset_raw)
+
+
+def matches_game_scope(signature, path):
+    """Mirror the chart: building family then descending pieces, or count then identity."""
+    pieces = None
+    depth = 0
+    for dim, kind, wanted in path:
+        value = signature[DIMENSIONS.index(dim)]
+        if kind == 'missing':
+            if value is not None:
+                return False
+        elif value is None:
+            return False
+        elif dim == 'buildings':
+            if pieces is None:
+                pieces = [(i, value[i]) for i in range(5, -1, -1) if value[i]]
+            if kind == 'empty' and pieces:
+                return False
+            if kind == 'family' and (not pieces or pieces[0][0] != wanted):
+                return False
+            if kind == 'piece':
+                if depth >= len(pieces) or pieces[depth] != tuple(wanted):
+                    return False
+                depth += 1
+            if kind == 'end' and depth != len(pieces):
+                return False
+        elif kind == 'count':
+            if (sum(value) if dim == 'tracks' else len(value)) != wanted:
+                return False
+        elif value != tuple(wanted):
+            return False
+    return True
+
+
+def game_page(observations, path, offset):
+    """Input is score-ordered. Keep only the highest matching seat per game."""
+    from .bga import TABLE
+    seen, items = set(), []
+    for game_id, faction, score, signature in observations:
+        if game_id in seen or not matches_game_scope(signature, path):
+            continue
+        if game_id.startswith('bga:') and TABLE.fullmatch(game_id[4:]):
+            source, label = 'BGA', game_id[4:]
+            url = 'https://boardgamearena.com/table?table=' + label
+        elif valid_slug(game_id):
+            source, label = 'BGS', game_id
+            url = 'https://www.boardgamers.space/game/' + url_segment(label)
+        else:
+            continue
+        seen.add(game_id)
+        if len(seen) <= offset:
+            continue
+        if len(items) == GAME_PAGE_SIZE:
+            return {'items': items, 'more': True}
+        items.append({'url': url, 'source': source, 'label': label, 'faction': faction, 'score': score})
+    return {'items': items, 'more': False}
 
 
 def accepted_lf_fallback(archive, rows):
