@@ -63,6 +63,11 @@ class Application:
                 candidate = json.loads(self.path.read_text())
                 if candidate.get("schema_version") != 1 or not isinstance(candidate.get("rows"), list):
                     raise ValueError("Unsupported dataset")
+                # Balanced Lost Fleet exports remain in the immutable archive, not
+                # in the public cohort. Filter once for every view, export and link.
+                candidate['rows'] = [r for r in candidate['rows']
+                                     if not (r.get('ruleset') == 'lost-fleet'
+                                             and r.get('faction_variant') == 'more-balanced')]
                 self.dataset, self.version = candidate, version
             return self.dataset, self.version
 
@@ -301,11 +306,15 @@ class ReleaseApplication:
                 running_age=age(freshness.get('started_at'))
                 if freshness.get('state')=='running' and running_age is not None and running_age>900:
                     freshness.update(state='interrupted-or-timed-out',error='Refresh has no completion within its runtime bound')
+                # Report the published cohort, not the larger immutable release.
+                lf_rows = app.load()['rows']
+                datasets = {**manifest['datasets'], 'lost-fleet': {
+                    'games': len({r['game_id'] for r in lf_rows}), 'records': len(lf_rows)}}
                 body=json.dumps({'status':'ok','commit':app.commit,'release':manifest['release'],
-                    'datasets':manifest['datasets'],'raw_accepted_games':manifest['raw_accepted_games'],
+                    'datasets':datasets,'raw_accepted_games':manifest['raw_accepted_games'],
                     'coverage':manifest['coverage'],'data_created_at':manifest['created_at'],'refresh':freshness,
-                    'games':sum(v['games'] for v in manifest['datasets'].values()),
-                    'player_records':sum(v['records'] for v in manifest['datasets'].values())}).encode()
+                    'games':sum(v['games'] for v in datasets.values()),
+                    'player_records':sum(v['records'] for v in datasets.values())}).encode()
                 start_response('200 OK',[('Content-Type','application/json'),('Cache-Control','no-store'),('Content-Length',str(len(body)))])
                 return [body]
             return app(environ,start_response)

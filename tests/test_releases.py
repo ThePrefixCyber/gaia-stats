@@ -54,6 +54,38 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(current(self.store).name,first['release'])
         self.assertEqual(self.legacy.read_bytes(),self.legacy_bytes+b' ')
 
+    def test_balanced_lost_fleet_is_archived_but_never_served(self):
+        dataset = json.loads(self.legacy.read_text())
+        normal = dataset['rows']
+        balanced = [{**r, 'game_id': 'balanced-game', 'faction_variant': 'more-balanced'} for r in normal]
+        qic = [{**r, 'game_id': 'qic-game', 'player_count': 2, 'lf_2p_4qic_effective': True}
+               for r in normal[:2]]
+        dataset['rows'] = normal + balanced + qic
+        self.legacy.write_text(json.dumps(dataset))
+        published = self.publish()
+        self.assertEqual(published['datasets']['lost-fleet'], {'games': 3, 'records': 10})
+        app = ReleaseApplication(self.store)
+        def get(path, query=''):
+            status = []
+            body = b''.join(app({'REQUEST_METHOD': 'GET', 'PATH_INFO': path, 'QUERY_STRING': query},
+                                lambda s, h: status.append(s)))
+            self.assertEqual(status, ['200 OK'], body)
+            return body
+        health = json.loads(get('/healthz'))
+        self.assertEqual(health['datasets']['lost-fleet'], {'games': 2, 'records': 6})
+        self.assertEqual(health['datasets']['base'], published['datasets']['base'])
+        for mode, total, expected in [('standard-only', 4, {normal[0]['game_id']}),
+                                      ('variant-only', 2, {'qic-game'}),
+                                      ('include-both', 6, {normal[0]['game_id'], 'qic-game'})]:
+            query = 'ruleset=lost-fleet&lf_2p_4qic_mode=' + mode
+            self.assertEqual(json.loads(get('/cohort/api/openings', query))['samples'], total)
+            games = json.loads(get('/cohort/api/opening-games', query))['items']
+            self.assertEqual({r['label'] for r in games}, expected)
+            rows = list(csv.DictReader(get('/cohort/api/export', query).decode().splitlines()))
+            self.assertEqual({r['game_id'] for r in rows}, expected)
+        catalog = json.loads(get('/cohort/api/catalog', 'ruleset=lost-fleet'))
+        self.assertNotIn('more-balanced', catalog['faction_variant'])
+
     def test_failed_and_dry_run_publication_preserve_pointer(self):
         self.publish();before=(self.store/'current.json').read_bytes()
         self.publish(dry_run=True);self.assertEqual((self.store/'current.json').read_bytes(),before)
