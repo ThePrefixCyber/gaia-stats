@@ -165,7 +165,7 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(sleeps, [1.0])
         self.assertEqual(requests[0].get_header('Accept-encoding'), 'gzip')
 
-    def test_rate_limit_retry_after_and_finite_retries(self):
+    def test_rate_limit_returns_immediately_to_the_archive(self):
         sleeps, calls = [], []
         def opener(request, timeout):
             calls.append(request)
@@ -173,9 +173,11 @@ class TransportTests(unittest.TestCase):
                 raise HTTPError(request.full_url, 429, 'rate limited', {'Retry-After': '4'}, None)
             return self.response(b'[]')
         client = ArchiveClient(opener=opener, sleep=sleeps.append, clock=lambda: 0)
-        self.assertEqual(client.get('https://boardgamers.space/test')[0], [])
-        self.assertEqual(len(calls), 3)
-        self.assertEqual(sleeps.count(4), 2)
+        with self.assertRaises(HTTPError) as caught:
+            client.get('https://boardgamers.space/test')
+        self.assertEqual(caught.exception.code, 429)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sleeps, [])
         with self.assertRaises(ValueError):
             ArchiveClient(interval=0)
 

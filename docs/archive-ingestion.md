@@ -1,10 +1,9 @@
 # Local archive collector and Lost Fleet variant normalization
 
-The collector is implemented and covered by mocked transport/listing/export tests.
-It has not performed an external bulk fetch, configured a schedule, or written a
-production dataset. Verify the listing envelope and pagination against the live
-API before enabling a full run. Current supported listing shape is a JSON array
-of objects with a `slug`; unknown envelopes fail explicitly, never as empty EOF.
+The production timer collects Lost Fleet only, then publishes an atomic release.
+The standalone archive CLI collects without publishing. The supported listing
+shape is a JSON array of objects with a `slug`; unknown envelopes fail explicitly,
+never as empty EOF.
 
 ```bash
 python -m gaia_stats.archive --mode lost-fleet --directory /tmp/gaia-archive \\
@@ -17,6 +16,7 @@ Modes must be explicit. Discovery uses `/api/game/status/ended` with `count`,
 listing may include expansion games: full-export normalization rejects any mode
 mismatch rather than mixing records. Full payloads come from `/api/gameplay/SLUG`.
 No option-field or expansion classification is inferred from faction names.
+When the listing provides an export ID, it is used instead of the slug.
 
 ## Persistence and pacing
 
@@ -27,11 +27,20 @@ No option-field or expansion classification is inferred from faction names.
   accepted/rejected exports. No unverified newest-first ordering is assumed:
   incremental discovery conservatively scans pages again, not only a guessed
   recent window. It does not repeatedly load the entire raw archive.
-- Default requests are paced by at least one second. Transient transport errors
-  have bounded immediate retries and exponential persisted retry delays.
-  Retry-After is honored; long delays defer to subsequent invocations. Server
-  cooldowns prevent other queued requests, including the other mode, from
-  ignoring a rate limit. A filesystem lock prevents concurrent collectors.
+- Production requests are serialized and spaced at least two seconds apart.
+  Each timer cycle is bounded to two newest pages, four historical pages, and
+  24 export attempts across both passes. A filesystem lock prevents concurrent collectors.
+- On the first HTTP 429 or retryable response with a positive Retry-After,
+  stop requesting BGS for the cycle. SQLite persists a host-wide pause of at
+  least a minute and never less than Retry-After. A blocked historical listing
+  also backs off independently from 10 minutes up to six hours (or longer if
+  requested by BGS). Once the host pause expires, new games and already queued
+  exports can proceed while the expensive historical page waits. A successful
+  historical page clears its backoff. The saved cursor is not skipped.
+- BGS's [listing implementation](https://git.coyo.dev/boardgamers/boardgamers/src/commit/b1b972bcf7538b2322187467f256e8bf60fe520d/apps/api/app/routes/game/listings.ts#L443)
+  also uses the same 429 for query saturation and MongoDB query timeout. It is
+  not evidence of a daily replay quota. Do not switch clients or credentials
+  to retry a refused request.
 - Gzip responses are decoded with bounded compressed and decompressed size.
   Exact decoded response bytes are retained under `MODE/raw/SLUG.json`, alongside
   provenance and a SHA-256 matching those bytes. Normalized accepted rows are
@@ -42,10 +51,11 @@ No option-field or expansion classification is inferred from faction names.
   atomically installed. Disk failures propagate rather than claiming persistence.
   Existing accepted rows and the live `analysis.json` are not overwritten.
 
-There is intentionally no production aggregation/publishing job or scheduler in
-this milestone. Parser improvements may require an explicit future revalidation
-command for quarantined exports; rejected entries are not automatically retried
-as if they were network failures.
+On a throttle, the normal refresh still publishes independently validated data
+from the archive. It reports degraded status without updating the last clean
+refresh time. A full historical catch-up requires actual listing EOF and no
+pending/retry exports, not just successful publication. Rejected entries are
+not automatically retried as if they were network failures.
 
 ## Verified 4-QIC option contract
 

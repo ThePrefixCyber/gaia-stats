@@ -30,6 +30,9 @@ from .identifiers import valid_slug,url_segment
 ORIGIN = 'https://boardgamers.space'
 MAX_BODY = 64 * 1024 * 1024
 OBJECT_ID = re.compile(r'[0-9a-f]{24}\Z')
+HOST_COOLDOWN_SECONDS = 60
+HISTORY_COOLDOWN_SECONDS = 600
+MAX_HISTORY_COOLDOWN_SECONDS = 6 * 3600
 
 
 def atomic_bytes(path, payload):
@@ -87,15 +90,23 @@ class ArchiveClient:
                             raise ValueError('Decompressed response exceeds archive size limit')
                     return json.loads(raw), raw
             except (HTTPError, URLError, TimeoutError) as error:
-                if isinstance(error, HTTPError) and error.code not in (408, 429, 500, 502, 503, 504):
+                if isinstance(error, HTTPError) and (error.code not in (408, 500, 502, 503, 504)
+                                                     or retry_after_seconds(error) > 0):
                     raise
                 if attempt + 1 == self.attempts:
                     raise
-                delay = max(min(120, 2 ** (attempt + 1)), retry_after_seconds(error))
-                if delay > 60:
-                    raise  # Defer long server-requested waits to the persistent retry queue.
+                delay = min(120, 2 ** (attempt + 1))
                 self.sleep(delay)
 
+
+
+def defer_upstream(db, summary, error, now, scope, *, minimum=HOST_COOLDOWN_SECONDS):
+    """Commit a host-wide pause immediately on refusal, even across process restarts."""
+    server_delay = retry_after_seconds(error, now)
+    until = now + max(minimum, server_delay)
+    db.execute('INSERT OR REPLACE INTO cooldowns VALUES (?,?)', (ORIGIN, until))
+    summary['rate_limit'] = {'scope': scope, 'http_status': error.code,
+                            'retry_at': until, 'server_retry_after_seconds': server_delay}
 
 
 def listing_entries(payload):
@@ -223,6 +234,8 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
                 db.execute('ALTER TABLE exports ADD COLUMN export_id TEXT')
             db.execute('CREATE TABLE IF NOT EXISTS events (mode TEXT, recorded_at REAL, reason TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS cooldowns (host TEXT PRIMARY KEY, retry_at REAL)')
+            db.execute('''CREATE TABLE IF NOT EXISTS history_backoff (
+                mode TEXT PRIMARY KEY, streak INTEGER, retry_at REAL)''')
             summary = dict(mode=mode, pages=0, queued=0, accepted=0, rejected=0, retry=0, skipped=0, listing_error=None)
             summary['pagination']=pagination
             if pagination=='cursor':
@@ -231,6 +244,7 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
             if cooldown and cooldown[0] > now():
                 summary['listing_error'] = 'Server cooldown is active'
                 summary['retry_at'] = cooldown[0]
+                summary['rate_limit'] = {'scope': 'host-cooldown', 'retry_at': cooldown[0]}
                 summary['totals'] = dict(db.execute('SELECT status,COUNT(*) FROM exports WHERE mode=? GROUP BY status', (mode,)))
                 summary['checkpoint'] = db.execute('SELECT cursor,complete FROM scans WHERE mode=?', (mode,)).fetchone()
                 return summary
@@ -245,7 +259,12 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
             cursor_pages=0 if restart else cursor_state[2]
             head_seen=set()
             seen_in_scan = []
-            for _ in range(max_pages):
+            history = None if head_only else db.execute(
+                'SELECT streak,retry_at FROM history_backoff WHERE mode=?', (mode,)).fetchone()
+            deferred = history and history[1] > now()
+            if deferred:
+                summary['history_deferred_until'] = history[1]
+            for _ in range(0 if deferred else max_pages):
                 query = {'count': page_size+(pagination=='cursor'), 'skip': 0 if pagination=='cursor' else offset, 'boardgame': 'gaia-project'}
                 if pagination=='cursor' and after is not None:query['after']=after
                 if mode == 'lost-fleet':
@@ -287,8 +306,14 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
                         except OSError:
                             pass
                     if isinstance(error, HTTPError) and (error.code == 429 or retry_after_seconds(error, now()) > 0):
-                        db.execute('INSERT OR REPLACE INTO cooldowns VALUES (?,?)',
-                                   (ORIGIN, now() + max(60, retry_after_seconds(error, now()))))
+                        wall = now()
+                        defer_upstream(db, summary, error, wall, 'head-listing' if head_only else 'history-listing')
+                        if not head_only:
+                            streak = min((history[0] if history else 0) + 1, 8)
+                            delay = min(MAX_HISTORY_COOLDOWN_SECONDS, HISTORY_COOLDOWN_SECONDS * 2 ** (streak - 1))
+                            until = max(wall + delay, summary['rate_limit']['retry_at'])
+                            db.execute('INSERT OR REPLACE INTO history_backoff VALUES (?,?,?)', (mode, streak, until))
+                            summary['history_deferred_until'] = until
                         blocked = True
                     db.execute('INSERT INTO events VALUES (?,?,?)', (mode, now(), str(error)))
                     db.commit()
@@ -320,6 +345,9 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
                     if entries:db.execute('INSERT INTO cursor_seen VALUES (?,?)',(mode,next_after))
                     cursor_pages+=1
                     db.execute('INSERT OR REPLACE INTO cursor_scans VALUES (?,?,?,?)',(mode,next_after,complete,cursor_pages))
+                if history and not head_only:
+                    db.execute('DELETE FROM history_backoff WHERE mode=?', (mode,))
+                    history = None
                 db.commit()  # Queue and checkpoint commit together, before network downloads.
                 if pagination=='cursor':
                     after=next_after
@@ -346,7 +374,7 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
                 url = ORIGIN + '/api/gameplay/' + url_segment(export_id or slug)
                 fetched_at = datetime.datetime.fromtimestamp(now(), datetime.timezone.utc).isoformat()
                 digest = None
-                rate_until = 0
+                cooling = False
                 try:
                     payload, raw = client.get(url)
                     digest = hashlib.sha256(raw).hexdigest()
@@ -374,18 +402,18 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
                     retry_at = now() + max(min(86400, 60 * 2 ** min(attempts, 10)),
                                            retry_after_seconds(error, now()))
                     if isinstance(error, HTTPError) and (error.code == 429 or retry_after_seconds(error, now()) > 0):
-                        rate_until = retry_at
+                        defer_upstream(db, summary, error, now(), 'game-export')
+                        retry_at = max(retry_at, summary['rate_limit']['retry_at'])
+                        cooling = True
                 except (ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
                     status, reason, retry_at = 'rejected', str(error), 0
                 # Disk/permission errors deliberately propagate: never mark unpersisted data accepted.
                 db.execute('''UPDATE exports SET status=?, attempts=?, retry_at=?, reason=?,
                     source_url=?, fetched_at=?, sha256=? WHERE mode=? AND slug=?''',
                     (status, attempts + 1, retry_at, reason, url, fetched_at, digest, mode, slug))
-                if rate_until:
-                    db.execute('INSERT OR REPLACE INTO cooldowns VALUES (?,?)', (ORIGIN, rate_until))
                 db.commit()
                 summary[status] += 1
-                if rate_until:
+                if cooling:
                     break
             summary['totals'] = dict(db.execute('SELECT status,COUNT(*) FROM exports WHERE mode=? GROUP BY status', (mode,)))
             summary['checkpoint'] = db.execute('SELECT cursor,complete FROM scans WHERE mode=?', (mode,)).fetchone()

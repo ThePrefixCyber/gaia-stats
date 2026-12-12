@@ -161,8 +161,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in collector.call_args_list],['lost-fleet','lost-fleet'])
         self.assertTrue(collector.call_args_list[0].kwargs['head_only'])
         self.assertEqual(collector.call_args_list[0].kwargs['max_pages'],2)
-        self.assertEqual(collector.call_args_list[0].kwargs['max_downloads'],20)
-        self.assertEqual(collector.call_args_list[1].kwargs['max_downloads'],100)
+        self.assertEqual(collector.call_args_list[0].kwargs['max_downloads'],10)
+        self.assertEqual(collector.call_args_list[1].kwargs['max_downloads'],24)
+        self.assertEqual(collector.call_args_list[1].kwargs['max_pages'],4)
         pointer=(self.store/'current.json').read_bytes()
         with patch('gaia_stats.refresh.collect') as collector:
             dry_run=run(self.store,self.seed,self.archive,self.legacy,dry_run=True)

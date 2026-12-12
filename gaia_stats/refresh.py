@@ -13,9 +13,11 @@ from .releases import publish,release_lock,utc,current
 class RefreshDeadline(BaseException):pass
 
 
-def run(root,seed_base,archive,legacy=None,*,client=None,max_pages=20,max_downloads=100,max_seconds=720,dry_run=False,pagination='cursor'):
+def run(root,seed_base,archive,legacy=None,*,client=None,max_pages=4,max_downloads=24,max_seconds=720,dry_run=False,pagination='cursor'):
     if not 1<=max_pages<=100 or not 0<=max_downloads<=500 or not 1<=max_seconds<=900:
         raise ValueError('Refresh limits exceed release policy')
+    # Bound each timer cycle even when an older installed unit passes larger limits.
+    max_pages, max_downloads = min(max_pages, 4), min(max_downloads, 24)
     root=Path(root)
     with release_lock(root):
         status_path=root/'refresh-status.json'
@@ -43,18 +45,23 @@ def run(root,seed_base,archive,legacy=None,*,client=None,max_pages=20,max_downlo
                         # failure into a failed collection or change the pointer.
                         status['openings_derivation'] = {'state': 'unavailable'}
             if not dry_run:
-                client=client or ArchiveClient(interval=1.1,attempts=3)
+                client=client or ArchiveClient(interval=2.0,attempts=3)
                 # Base collection is stopped; retain its archive and published rows.
                 # The separate static-CSV transition does not happen in this refresh.
                 for mode in ('lost-fleet',):
                     # Always inspect the newest entries, without moving the historical cursor.
-                    head=collect(archive,mode,client=client,max_pages=2,max_downloads=min(20,max_downloads),head_only=True,pagination=pagination)
+                    head=collect(archive,mode,client=client,max_pages=2,max_downloads=min(10,max_downloads),head_only=True,pagination=pagination)
                     status['passes'][mode+'-head']=head
+                    if head.get('rate_limit'):
+                        status['warnings'].append(mode+' newest scan paused by upstream; coverage incomplete')
+                        break  # No further upstream calls in a cycle that observes a refusal.
                     if head['listing_error'] or head['retry']:raise ValueError(mode+' head scan did not complete cleanly')
                     remaining=max_downloads-head['accepted']-head['rejected']-head['retry']
                     result=collect(archive,mode,client=client,max_pages=max_pages,max_downloads=remaining,pagination=pagination)
                     status['passes'][mode]=result
-                    if result['listing_error'] and result.get('listing_error_detail',{}).get('http_status')==400 and not result['retry']:
+                    if result.get('rate_limit') or result.get('history_deferred_until'):
+                        status['warnings'].append(mode+' historical scan paused by upstream; coverage incomplete')
+                    elif result['listing_error'] and result.get('listing_error_detail',{}).get('http_status')==400 and not result['retry']:
                         # Discovery failure cannot invalidate independently verified exports.
                         # Retain the checkpoint/error; never interpret HTTP 400 as EOF.
                         status['warnings'].append(mode+' historical discovery failed; history remains incomplete')
@@ -83,7 +90,7 @@ def run(root,seed_base,archive,legacy=None,*,client=None,max_pages=20,max_downlo
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--root',required=True);p.add_argument('--seed-base',required=True);p.add_argument('--archive',required=True);p.add_argument('--legacy');p.add_argument('--max-pages',type=int,default=20);p.add_argument('--max-downloads',type=int,default=100);p.add_argument('--max-seconds',type=int,default=720);p.add_argument('--dry-run',action='store_true')
+    p=argparse.ArgumentParser();p.add_argument('--root',required=True);p.add_argument('--seed-base',required=True);p.add_argument('--archive',required=True);p.add_argument('--legacy');p.add_argument('--max-pages',type=int,default=4);p.add_argument('--max-downloads',type=int,default=24);p.add_argument('--max-seconds',type=int,default=720);p.add_argument('--dry-run',action='store_true')
     a=p.parse_args();result=run(a.root,a.seed_base,a.archive,a.legacy,max_pages=a.max_pages,max_downloads=a.max_downloads,max_seconds=a.max_seconds,dry_run=a.dry_run)
     print(json.dumps(result,indent=2))
     if result['state']=='degraded':raise SystemExit(1)

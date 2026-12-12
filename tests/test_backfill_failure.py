@@ -186,13 +186,76 @@ class BackfillFailureTests(unittest.TestCase):
     def test_head_failure_retry_and_non400_do_not_publish(self):
         self.publish();before=(self.store/'current.json').read_bytes()
         clean={'listing_error':None,'retry':0,'accepted':0,'rejected':0}
-        for code,retry,head in ((400,0,True),(429,0,False),(503,0,False),(400,1,False)):
+        for code,retry,head in ((400,0,True),(503,0,False),(400,1,False)):
             failed={**clean,'listing_error':'failure','retry':retry,
                     'listing_error_detail':{'http_status':code}}
             responses=[failed] if head else [clean,failed]
             with self.subTest(code=code,retry=retry,head=head), patch('gaia_stats.refresh.collect',side_effect=responses):
                 with self.assertRaises(ValueError):run(self.store,self.seed,self.archive,self.legacy)
                 self.assertEqual((self.store/'current.json').read_bytes(),before)
+
+    def test_429_publishes_verified_games_and_defers_only_history_after_host_pause(self):
+        calls = []
+        class Client(FakeClient):
+            def get(self, url):
+                calls.append(url)
+                if '/status/ended?' in url:
+                    offset = int(parse_qs(urlsplit(url).query)['skip'][0])
+                    if offset >= 10:
+                        raise HTTPError(url, 429, 'busy', {'Retry-After': '120'}, io.BytesIO(b'busy'))
+                    if offset == 0:
+                        return [{'slug': 'Recent'}], b'[]'
+                return super().get(url)
+
+        before = self.publish()
+        recent, older = 'Recent', 'Previously-discovered'
+        client = Client({recent: game(recent), older: game(older)})
+        clock = [1000]
+        collect(self.archive, 'lost-fleet', client=FakeClient({older: game(older)}),
+                max_downloads=0, now=lambda: clock[0])
+        with sqlite3.connect(self.archive/'archive.sqlite3') as db:
+            db.execute('UPDATE scans SET cursor=10,complete=0 WHERE mode="lost-fleet"')
+        def collect_at(directory, mode, **kwargs):
+            return collect(directory, mode, now=lambda: clock[0], overlap_pages=0, **kwargs)
+
+        with patch('gaia_stats.refresh.collect', side_effect=collect_at):
+            result = run(self.store,self.seed,self.archive,self.legacy,client=client)
+            self.assertEqual(result['state'], 'degraded')
+            self.assertNotEqual(result['release'], before['release'])
+            self.assertEqual(result['last_success'], None)
+            history = result['passes']['lost-fleet']
+            self.assertEqual(history['checkpoint'], (10, 0))
+            self.assertEqual(history['rate_limit']['retry_at'], 1120)
+            self.assertEqual(history['history_deferred_until'], 1600)
+            self.assertEqual(client.exports, [recent])
+            # Host cooldown is persisted on disk and no second pass makes a request.
+            prior_calls = len(calls)
+            clock[0] = 1100
+            result = run(self.store,self.seed,self.archive,self.legacy,client=client)
+            self.assertEqual(len(calls), prior_calls)
+            self.assertEqual(result['passes']['lost-fleet-head']['rate_limit']['scope'], 'host-cooldown')
+            self.assertFalse(result['publication_changed'])
+            # Host cooldown expired; fresh discovery and already queued exports
+            # proceed without touching the stalled cursor.
+            clock[0] = 1121
+            result = run(self.store,self.seed,self.archive,self.legacy,client=client)
+            self.assertEqual(result['state'], 'degraded')
+            self.assertEqual(result['passes']['lost-fleet']['pages'], 0)
+            self.assertEqual(result['passes']['lost-fleet']['checkpoint'], (10, 0))
+            self.assertEqual(client.exports, [recent, older])
+            self.assertTrue(result['publication_changed'])
+            # The scheduled retry revisits the same boundary and backs off further.
+            clock[0] = 1601
+            result = run(self.store,self.seed,self.archive,self.legacy,client=client)
+            self.assertEqual(result['passes']['lost-fleet']['history_deferred_until'], 2801)
+            self.assertEqual(result['passes']['lost-fleet']['checkpoint'], (10, 0))
+            clock[0] = 2802
+            healthy = FakeClient({})
+            result = run(self.store,self.seed,self.archive,self.legacy,client=healthy)
+            self.assertEqual(result['state'], 'ok')
+            self.assertEqual(result['passes']['lost-fleet']['checkpoint'], (10, 1))
+        with sqlite3.connect(self.archive/'archive.sqlite3') as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM history_backoff').fetchone()[0], 0)
 
     def test_http_error_evidence_is_bounded_without_marking_complete(self):
         class Client(FakeClient):
