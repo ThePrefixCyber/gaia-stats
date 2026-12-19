@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from gaia_stats.archive import collect
-from gaia_stats.refresh import run as refresh_run
+from gaia_stats.refresh import main as refresh_main, run as refresh_run
 from gaia_stats.releases import current,validate
 from gaia_stats.wsgi import ReleaseApplication
 from gaia_stats.__main__ import atomic_json
@@ -256,6 +256,35 @@ class BackfillFailureTests(unittest.TestCase):
             self.assertEqual(result['passes']['lost-fleet']['checkpoint'], (10, 1))
         with sqlite3.connect(self.archive/'archive.sqlite3') as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM history_backoff').fetchone()[0], 0)
+
+    def test_refresh_cli_requires_explicit_historical_opt_in(self):
+        args = ['refresh', '--root', 'root', '--seed-base', 'seed', '--archive', 'archive']
+        for extra in ([], ['--include-history']):
+            with self.subTest(extra=extra), patch('sys.argv', args + extra), patch(
+                'gaia_stats.refresh.run', return_value={'state':'ok'}
+            ) as refresh, patch('builtins.print'):
+                refresh_main()
+                self.assertIs(refresh.call_args.kwargs['include_history'], bool(extra))
+
+    def test_head_only_publishes_and_leaves_history_untouched(self):
+        earlier = 'Previously-discovered'
+        collect(self.archive,'lost-fleet',client=FakeClient({earlier:game(earlier)}),
+                max_pages=1,max_downloads=0)
+        with sqlite3.connect(self.archive/'archive.sqlite3') as db:
+            db.execute("UPDATE scans SET cursor=10,complete=0 WHERE mode='lost-fleet'")
+            db.execute("INSERT INTO history_backoff VALUES ('lost-fleet',8,4102444800)")
+        recent = 'Recent'
+        client = FakeClient({recent:game(recent)})
+        self.publish()
+        for _ in range(2):
+            result = run(self.store,self.seed,self.archive,self.legacy,client=client,include_history=False)
+            self.assertEqual(result['state'],'ok')
+            self.assertFalse(result['historical_scan_enabled'])
+            self.assertEqual(set(result['passes']),{'lost-fleet-head'})
+        self.assertEqual(client.exports,[recent])
+        with sqlite3.connect(self.archive/'archive.sqlite3') as db:
+            self.assertEqual(db.execute("SELECT cursor,complete FROM scans WHERE mode='lost-fleet'").fetchone(),(10,0))
+            self.assertEqual(db.execute("SELECT streak,retry_at FROM history_backoff WHERE mode='lost-fleet'").fetchone(),(8,4102444800))
 
     def test_http_error_evidence_is_bounded_without_marking_complete(self):
         class Client(FakeClient):

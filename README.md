@@ -70,9 +70,8 @@ skill-adjusted predictions; repeated players contribute repeated observations.
 
 Production combines an eligible historical base CSV seed with accepted public
 BGS raw exports. Matching raw game IDs replace seed observations rather than
-being appended twice. LF is maintained separately. Scheduled refresh collects only
-Lost Fleet,
-including its newest games and historical queue. Existing base archives, queued
+being appended twice. LF is maintained separately. Scheduled refresh collects only the newest Lost Fleet games. The historical
+queue and checkpoint are retained but not processed by the timer. Existing base archives, queued
 exports and published rows are retained without further base collection. This
 change does not yet switch published base statistics to static CSV only.
 The raw importer rejects unknown/conflicting rulesets, solo/Automa, cancelled, incomplete or dropped games,
@@ -83,10 +82,10 @@ raw logs.
 The collector uses the deployed ended-game cursor contract, `endedAt` plus `_id`,
 with one-row lookahead. Cursor migration starts at the head and deduplicates the
 existing queue; it preserves old offset checkpoints and raw provenance. Queue
-entries and cursor advancement commit together. Each refresh checks two newest
-Lost Fleet pages first, then resumes its historical discovery, with paced requests,
-bounded retries, persistent cooldowns and a resumable download queue. Head downloads
-receive priority over the historical backlog. See
+entries and cursor advancement commit together. Each scheduled refresh checks up to two newest Lost Fleet pages. Operators can
+resume the saved historical listing and export queue by adding
+`--include-history` to the refresh command. This still checks newest games
+first, with paced requests, bounded retries and persistent cooldowns. See
 [CURSOR_DISCOVERY.md](docs/CURSOR_DISCOVERY.md) for protocol evidence and limits.
 
 Cursor exhaustion means that listing traversal reached its end, **not** that all

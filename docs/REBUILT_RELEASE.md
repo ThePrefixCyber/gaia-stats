@@ -16,10 +16,9 @@ example records. Base/LF remain separate. Historical base game IDs are replaced
 by validated raw exports, never appended twice; prior player-game identities
 must survive publication. Conflicting duplicate input exports abort LF builds.
 
-The collector prioritizes two newest listing pages before resuming the historical
-cursor, separately for each ruleset. It uses 1.1-second minimum request spacing,
-three attempts with backoff, at most 100 export attempts per mode per run and
-20 historical pages per mode. The process deadline is 720 seconds, systemd's
+Scheduled BGS refresh checks up to two newest Lost Fleet listing pages and ten
+exports, spaced at least two seconds apart. The saved historical cursor is
+only used on manual runs with `--include-history`. The process deadline is 720 seconds, systemd's
 outer limit 13 minutes, and memory limit 512 MiB. The lock rejects overlap.
 Failed collection/publication retains the prior pointer and last-success time.
 A killed run is reported as interrupted after 900 seconds; health reports stale

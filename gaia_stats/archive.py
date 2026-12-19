@@ -299,7 +299,7 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
                     if pagination=='cursor':summary['listing_error_detail'].update(offset=0,after=after)
                     if isinstance(error,ListingIdentifierError):
                         summary['listing_error_detail'].update(kind='invalid-listing-identifier',entry=error.evidence)
-                    if isinstance(error, HTTPError):
+                    if isinstance(error, HTTPError) and error.fp is not None:
                         # Public response evidence, bounded independently of export bodies.
                         try:
                             summary['listing_error_detail']['body'] = error.read(4096).decode('utf-8', errors='replace')

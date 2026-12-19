@@ -13,7 +13,7 @@ from .releases import publish,release_lock,utc,current
 class RefreshDeadline(BaseException):pass
 
 
-def run(root,seed_base,archive,legacy=None,*,client=None,max_pages=4,max_downloads=24,max_seconds=720,dry_run=False,pagination='cursor'):
+def run(root,seed_base,archive,legacy=None,*,client=None,max_pages=4,max_downloads=24,max_seconds=720,dry_run=False,pagination='cursor',include_history=True):
     if not 1<=max_pages<=100 or not 0<=max_downloads<=500 or not 1<=max_seconds<=900:
         raise ValueError('Refresh limits exceed release policy')
     # Bound each timer cycle even when an older installed unit passes larger limits.
@@ -26,7 +26,8 @@ def run(root,seed_base,archive,legacy=None,*,client=None,max_pages=4,max_downloa
                 'last_successful_release':previous.get('last_successful_release'),
                 'last_publication':previous.get('last_publication'),
                 'last_publication_release':previous.get('last_publication_release'),
-                'error':None,'passes':{},'warnings':[]}
+                'error':None,'passes':{},'warnings':[],
+                'historical_scan_enabled':include_history}
         if not dry_run:atomic_json(status_path,status)
         old_handler=signal.getsignal(signal.SIGALRM)
         def timeout(*_):raise RefreshDeadline('Data refresh exceeded maximum runtime')
@@ -56,6 +57,8 @@ def run(root,seed_base,archive,legacy=None,*,client=None,max_pages=4,max_downloa
                         status['warnings'].append(mode+' newest scan paused by upstream; coverage incomplete')
                         break  # No further upstream calls in a cycle that observes a refusal.
                     if head['listing_error'] or head['retry']:raise ValueError(mode+' head scan did not complete cleanly')
+                    if not include_history:
+                        continue  # Preserve the historical cursor and skip its requests.
                     remaining=max_downloads-head['accepted']-head['rejected']-head['retry']
                     result=collect(archive,mode,client=client,max_pages=max_pages,max_downloads=remaining,pagination=pagination)
                     status['passes'][mode]=result
@@ -91,7 +94,9 @@ def run(root,seed_base,archive,legacy=None,*,client=None,max_pages=4,max_downloa
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--root',required=True);p.add_argument('--seed-base',required=True);p.add_argument('--archive',required=True);p.add_argument('--legacy');p.add_argument('--max-pages',type=int,default=4);p.add_argument('--max-downloads',type=int,default=24);p.add_argument('--max-seconds',type=int,default=720);p.add_argument('--dry-run',action='store_true')
-    a=p.parse_args();result=run(a.root,a.seed_base,a.archive,a.legacy,max_pages=a.max_pages,max_downloads=a.max_downloads,max_seconds=a.max_seconds,dry_run=a.dry_run)
+    p.add_argument('--include-history',action='store_true',
+                   help='also resume the historical listing and export queue (off by default)')
+    a=p.parse_args();result=run(a.root,a.seed_base,a.archive,a.legacy,max_pages=a.max_pages,max_downloads=a.max_downloads,max_seconds=a.max_seconds,dry_run=a.dry_run,include_history=a.include_history)
     print(json.dumps(result,indent=2))
     if result['state']=='degraded':raise SystemExit(1)
 

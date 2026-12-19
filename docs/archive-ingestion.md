@@ -28,8 +28,10 @@ When the listing provides an export ID, it is used instead of the slug.
   incremental discovery conservatively scans pages again, not only a guessed
   recent window. It does not repeatedly load the entire raw archive.
 - Production requests are serialized and spaced at least two seconds apart.
-  Each timer cycle is bounded to two newest pages, four historical pages, and
-  24 export attempts across both passes. A filesystem lock prevents concurrent collectors.
+  Each timer cycle checks at most two newest pages and attempts at most ten
+  exports, with no historical requests. Manual refreshes using `--include-history`
+  may scan four historical pages and attempt 24 exports across both passes. A
+  filesystem lock prevents concurrent collectors.
 - On the first HTTP 429 or retryable response with a positive Retry-After,
   stop requesting BGS for the cycle. SQLite persists a host-wide pause of at
   least a minute and never less than Retry-After. A blocked historical listing
