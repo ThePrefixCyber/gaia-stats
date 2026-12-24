@@ -33,15 +33,17 @@ OBJECT_ID = re.compile(r'[0-9a-f]{24}\Z')
 HOST_COOLDOWN_SECONDS = 60
 HISTORY_COOLDOWN_SECONDS = 600
 MAX_HISTORY_COOLDOWN_SECONDS = 6 * 3600
+ARCHIVE_FILE_MODE = 0o640
 
 
-def atomic_bytes(path, payload):
+def atomic_bytes(path, payload, *, file_mode=0o600):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
             temporary = Path(handle.name)
             handle.write(payload)
+            os.fchmod(handle.fileno(), file_mode)
         os.replace(temporary, path)
     finally:
         if temporary is not None:
@@ -184,7 +186,8 @@ def record_listing_skip(root, db, slug, entry, url, now):
     # Save the exact public listing evidence before marking the queue entry skipped.
     atomic_json(root/'base'/'listing-skipped'/(slug+'.json'),
                 {'source_url':url,'observed_at':datetime.datetime.fromtimestamp(now,datetime.timezone.utc).isoformat(),
-                 'entry':entry,'reason':'Explicit Lost Fleet listing metadata'})
+                 'entry':entry,'reason':'Explicit Lost Fleet listing metadata'},
+                file_mode=ARCHIVE_FILE_MODE)
     db.execute('INSERT OR IGNORE INTO exports(mode,slug,status) VALUES (?,?,?)',('base',slug,'pending'))
     db.execute('UPDATE exports SET status="skipped",reason=?,source_url=? WHERE mode="base" AND slug=?',
                ('Explicit Lost Fleet listing metadata',url,slug))
@@ -379,10 +382,12 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
                     payload, raw = client.get(url)
                     digest = hashlib.sha256(raw).hexdigest()
                     # Retain every fetched JSON, including rejected games, with provenance.
-                    atomic_bytes(root / mode / 'raw' / (slug + '.json'), raw)
+                    atomic_bytes(root / mode / 'raw' / (slug + '.json'), raw,
+                                 file_mode=ARCHIVE_FILE_MODE)
                     atomic_json(root / mode / 'provenance' / (slug + '.json'),
                                 {'url': url, 'fetched_at': fetched_at, 'response_sha256': digest,
-                                 'requested_mode': mode, 'slug': slug})
+                                 'requested_mode': mode, 'slug': slug},
+                                file_mode=ARCHIVE_FILE_MODE)
                     if not isinstance(payload, dict) or payload.get('slug') != slug:
                         raise ValueError('Export slug does not match listing')
                     if export_id is not None and payload.get('_id') != export_id:
@@ -395,7 +400,8 @@ def collect(directory, mode, *, client=None, page_size=10, max_pages=100,
                     if not all(row['score_verified'] for row in rows):
                         raise ValueError('VP ledger mismatch')
                     atomic_json(root / mode / 'rows' / (slug + '.json'),
-                                {'schema_version': 1, 'source_sha256': digest, 'rows': rows})
+                                {'schema_version': 1, 'source_sha256': digest, 'rows': rows},
+                                file_mode=ARCHIVE_FILE_MODE)
                     status, reason, retry_at = 'accepted', None, 0
                 except (URLError, TimeoutError, ConnectionError) as error:
                     status, reason = 'retry', str(error)

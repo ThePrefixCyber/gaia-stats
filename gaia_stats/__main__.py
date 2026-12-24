@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 from .analysis import normalize, select, summarize, skill_context, qic_mode, variant_included
 
 
-def atomic_json(path, payload):
+def atomic_json(path, payload, *, file_mode=0o600):
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -23,6 +23,7 @@ def atomic_json(path, payload):
             temporary = Path(handle.name)
             json.dump(payload, handle, indent=2)
             handle.write("\n")
+            os.fchmod(handle.fileno(), file_mode)
         os.replace(temporary, destination)
     finally:
         if temporary is not None:

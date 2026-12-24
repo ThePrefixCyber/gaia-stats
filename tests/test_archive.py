@@ -10,7 +10,8 @@ import unittest
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
-from gaia_stats.archive import ArchiveClient, archive_lock, collect
+from gaia_stats.archive import ArchiveClient, archive_lock, atomic_bytes, collect
+from gaia_stats.__main__ import atomic_json
 
 FIXTURES = Path(__file__).parent / 'fixtures'
 
@@ -135,6 +136,30 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             collect(self.root, 'all', client=client)
 
+    def test_archive_atomic_writes_are_group_readable(self):
+        collect(self.root, 'lost-fleet', client=FakeClient({'fleet': game('fleet')}))
+        collect(self.root, 'base', client=FakeClient({'base': game('base', lf=False)}))
+        for mode, slug in (('lost-fleet', 'fleet'), ('base', 'base')):
+            for kind in ('raw', 'provenance', 'rows'):
+                path = self.root / mode / kind / (slug + '.json')
+                self.assertEqual(path.stat().st_mode & 0o777, 0o640, path)
+
+    def test_base_listing_skip_evidence_is_group_readable(self):
+        client = FakeClient({'fleet': game('fleet')})
+        original_get = client.get
+        def get(url):
+            payload, raw = original_get(url)
+            if '/status/ended?' in url:
+                for entry in payload:
+                    if entry['slug'] == 'fleet':
+                        entry['game'] = {'expansions': ['lost-fleet']}
+            return payload, raw
+        client.get = get
+        result = collect(self.root, 'base', client=client, max_pages=1, max_downloads=1)
+        self.assertEqual(result['skipped'], 1)
+        path = self.root / 'base/listing-skipped/fleet.json'
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640, path)
+
     def test_invalid_slugs_do_not_create_paths_or_downloads(self):
         client = FakeClient({'../../outside': {}})
         result = collect(self.root, 'base', client=client)
@@ -144,6 +169,29 @@ class ArchiveTests(unittest.TestCase):
     def test_lock_prevents_concurrent_collectors(self):
         with archive_lock(self.root), self.assertRaises(RuntimeError):
             collect(self.root, 'base', client=FakeClient({}))
+
+
+class AtomicWriteModeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def test_atomic_bytes_defaults_private_and_sets_requested_mode(self):
+        path = self.root / 'raw.json'
+        atomic_bytes(path, b'{}')
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        atomic_bytes(path, b'{"replaced":true}', file_mode=0o640)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(path.read_bytes(), b'{"replaced":true}')
+
+    def test_atomic_json_defaults_private_and_sets_requested_mode(self):
+        path = self.root / 'item.json'
+        atomic_json(path, {'first': True})
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        atomic_json(path, {'replaced': True}, file_mode=0o640)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(json.loads(path.read_text()), {'replaced': True})
 
 
 class TransportTests(unittest.TestCase):
